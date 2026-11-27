@@ -130,6 +130,7 @@ export default function Home({ initialResume, initialJobDescription, resumeId }:
   const [importStage, setImportStage] = useState("");
   const [selectedSkills, setSelectedSkills] = useState<Record<string, boolean>>({});
   const [skillEvidence, setSkillEvidence] = useState<Record<string, string>>({});
+  const [skillProjects, setSkillProjects] = useState<Record<string, string>>({});
   const [addedSkills, setAddedSkills] = useState<Record<string, boolean>>({});
 
   useEffect(() => {
@@ -230,6 +231,10 @@ export default function Home({ initialResume, initialJobDescription, resumeId }:
       const data = await response.json();
       if (!response.ok) throw new Error(data.error);
       setAnalysis(data);
+      setSelectedSkills({});
+      setSkillEvidence({});
+      setSkillProjects({});
+      setAddedSkills({});
       setJobTitle(data.jobTitle || jobTitle);
       setCompany(data.company || company);
       setJobLocation(data.location || jobLocation);
@@ -262,6 +267,7 @@ export default function Home({ initialResume, initialJobDescription, resumeId }:
       setAnalysis(null);
       setSelectedSkills({});
       setSkillEvidence({});
+      setSkillProjects({});
       setAddedSkills({});
       setNotice(`Loaded ${file.name}${data.usedOCR ? " using OCR" : ""}. Review the text, then analyze it.`);
     } catch (error) {
@@ -281,6 +287,7 @@ export default function Home({ initialResume, initialJobDescription, resumeId }:
     setAnalysis(null);
     setSelectedSkills({});
     setSkillEvidence({});
+    setSkillProjects({});
     setAddedSkills({});
     setNotice("Saved job description loaded. Analyze it to refresh the requirement matches.");
   }
@@ -376,7 +383,10 @@ export default function Home({ initialResume, initialJobDescription, resumeId }:
       confirmedRequirements.push({
         keyword: match.keyword,
         details: skillEvidence[match.keyword]?.trim() ?? "",
-        category: resumeSkillCategoryForJD(requirement.category)
+        category: resumeSkillCategoryForJD(requirement.category),
+        ...(skillProjects[match.keyword] !== undefined && skillProjects[match.keyword] !== ""
+          ? { projectIndex: Number(skillProjects[match.keyword]) }
+          : {})
       });
     }
 
@@ -428,12 +438,14 @@ export default function Home({ initialResume, initialJobDescription, resumeId }:
       }
     }
     setSelectedSkills({});
+    setSkillProjects({});
     setAddedSkills((current) => {
       const next = { ...current };
       for (const match of selected) next[match.keyword] = true;
       return next;
     });
-    setNotice(`${selected.length} confirmed ${selected.length === 1 ? "skill was" : "skills were"} added. Review the resume before exporting.`);
+    const linkedProjects = confirmedRequirements.filter((requirement) => requirement.projectIndex !== undefined).length;
+    setNotice(`${selected.length} confirmed ${selected.length === 1 ? "skill was" : "skills were"} added to the resume${linkedProjects ? ` and linked to ${linkedProjects} ${linkedProjects === 1 ? "project" : "projects"}` : ""}. Review the preview before exporting.`);
   }
   function toggleAllUnverifiedSkills() {
     const selectAll = questionMatches.some((match) => !selectedSkills[match.keyword]);
@@ -588,6 +600,27 @@ export default function Home({ initialResume, initialJobDescription, resumeId }:
     ["missing", "partial_match", "needs_confirmation", "related_skill"].includes(match.status)
     && !addedSkills[match.keyword]
   );
+  const projectSkillGaps = skillMatches.filter((match) => {
+    const requirement = requirements.find((item) => item.keyword === match.keyword);
+    return requirement && isSkillRequirement(requirement)
+      && requirement.category !== "soft_skill"
+      && requirement.category !== "other"
+      && match.status !== "verified_match";
+  });
+  const projectBrief = projectSkillGaps.length
+    ? `Suggested practice project for ${jobTitle || "the target role"}\n\nPlan and build a small portfolio project that lets you practice: ${projectSkillGaps.map((match) => match.keyword).join(", ")}.\n\nThis is a project idea, not completed experience. Add it to your resume only after you have built it, and describe your actual work and results.`
+    : "";
+  async function copyProjectBrief() {
+    try {
+      await navigator.clipboard.writeText(projectBrief);
+      setNotice("JD-aligned project brief copied. It is a practice idea, not a completed resume project.");
+    } catch (error) {
+      console.error("Could not copy the JD project brief", error);
+      setNotice("Could not copy the project brief. Select and copy the text instead.");
+    }
+  }
+  const selectedSkillMatches = questionMatches.filter((match) => selectedSkills[match.keyword]);
+  const selectedMissingEvidence = selectedSkillMatches.filter((match) => !skillEvidence[match.keyword]?.trim());
   const matchedRequirementCount = skillMatches.filter((match) => match.status === "verified_match").length;
   const percentColor = ats.score >= 80 ? "text-green" : ats.score >= 60 ? "text-amber-600" : "text-rose-600";
   return (
@@ -964,14 +997,46 @@ export default function Home({ initialResume, initialJobDescription, resumeId }:
                         {question.evidence && <p className="mt-1 pl-5 text-[10px] leading-4 text-muted">{question.evidence}</p>}
                         {isSelected && <textarea value={skillEvidence[question.keyword] ?? ""} onChange={(event) => updateSkillEvidence(question.keyword, event.target.value)}
                           aria-label={`Example experience for ${question.keyword}`}
-                          placeholder={`Where did you use ${question.keyword}, and what did you do?`}
+                          placeholder={`Where did you use ${question.keyword}, and what did you do? Use a real example.`}
                           className="mt-2 min-h-16 w-full rounded-lg border border-stone-200 px-2.5 py-2 text-[10px] outline-none focus:border-green" />}
+                        {isSelected && resume.projects.length > 0 && <label className="mt-2 block text-[10px] font-semibold text-ink">
+                          Link this evidence to an existing project (optional)
+                          <select
+                            value={skillProjects[question.keyword] ?? ""}
+                            onChange={(event) => setSkillProjects((current) => ({ ...current, [question.keyword]: event.target.value }))}
+                            className="mt-1 w-full rounded-lg border border-stone-200 bg-white px-2.5 py-2 text-[10px] font-normal outline-none focus:border-green"
+                          >
+                            <option value="">Keep evidence in additional information</option>
+                            {resume.projects.map((project, index) => (
+                              <option key={`${project.name}-${index}`} value={index}>{project.name || `Untitled project ${index + 1}`}</option>
+                            ))}
+                          </select>
+                        </label>}
                       </div>;
                     })}
                   </div>
-                  <button onClick={applySelectedSkills} disabled={!questionMatches.some((match) => selectedSkills[match.keyword])}
+                  <p className="mt-3 text-[10px] leading-4 text-muted" role="status">
+                    {!selectedSkillMatches.length
+                      ? "Select a skill you genuinely have to enable this action."
+                      : selectedMissingEvidence.length
+                        ? `Add a real example for: ${selectedMissingEvidence.map((match) => match.keyword).join(", ")}.`
+                        : "Confirmed skills will appear in the resume preview. You can also link their evidence to an existing project."}
+                  </p>
+                  <button onClick={applySelectedSkills} disabled={!selectedSkillMatches.length || selectedMissingEvidence.length > 0 || Boolean(busy)}
                     className="mt-4 w-full rounded-lg bg-green px-3 py-2.5 text-[11px] font-semibold text-white hover:bg-[#1d6549] disabled:cursor-not-allowed disabled:opacity-50">
-                    Add selected skills to resume
+                    {selectedSkillMatches.length ? `Add ${selectedSkillMatches.length} confirmed ${selectedSkillMatches.length === 1 ? "skill" : "skills"} to resume` : "Select skills to add"}
+                  </button>
+                </section>}
+                {projectBrief && <section className="rounded-2xl border border-violet-200 bg-violet-50 p-4">
+                  <div className="flex items-center justify-between gap-2">
+                    <p className="text-xs font-bold text-violet-950">JD-aligned project idea</p>
+                    <span className="rounded bg-white px-1.5 py-0.5 text-[9px] text-violet-800">Practice only</span>
+                  </div>
+                  <p className="mt-2 text-[10px] font-semibold text-violet-950">{jobTitle || "Target-role"} portfolio project</p>
+                  <p className="mt-1 text-[10px] leading-4 text-violet-900">Practice: {projectSkillGaps.map((match) => match.keyword).join(", ")}</p>
+                  <p className="mt-2 text-[10px] leading-4 text-violet-800">This idea is not added as completed experience. Build it first, then add your actual work and results under Projects.</p>
+                  <button type="button" onClick={copyProjectBrief} className="mt-3 w-full rounded-lg border border-violet-200 bg-white px-3 py-2 text-[10px] font-semibold text-violet-900 hover:bg-violet-100">
+                    Copy project brief
                   </button>
                 </section>}
               </aside>

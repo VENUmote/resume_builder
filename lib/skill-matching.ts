@@ -14,6 +14,7 @@ export type ConfirmedRequirement = {
   keyword: string;
   details: string;
   category: keyof Resume["skills"];
+  projectIndex?: number;
 };
 
 const equivalentSkillGroups = [
@@ -64,7 +65,8 @@ export function applyConfirmedRequirement(
   resume: Resume,
   keyword: string,
   details: string,
-  category: keyof Resume["skills"]
+  category: keyof Resume["skills"],
+  projectIndex?: number
 ): Resume {
   const confirmedKeyword = keyword.trim();
   const confirmedDetails = details.trim();
@@ -76,6 +78,20 @@ export function applyConfirmedRequirement(
     .some((skill) => hasEquivalentSkill(confirmedKeyword, skill) || hasEquivalentSkill(skill, confirmedKeyword));
   const evidence = `${confirmedKeyword}: ${confirmedDetails}`;
   const alreadyRecorded = resume.additionalInformation.some((item) => item.toLowerCase() === evidence.toLowerCase());
+  const project = projectIndex !== undefined ? resume.projects[projectIndex] : undefined;
+  const projects = project
+    ? resume.projects.map((item, index) => {
+      if (index !== projectIndex) return item;
+      const technologies = item.tech.split(",").map((technology) => technology.trim()).filter(Boolean);
+      if (!technologies.some((technology) => hasEquivalentSkill(confirmedKeyword, technology))) {
+        technologies.push(confirmedKeyword);
+      }
+      const description = item.description.toLowerCase().includes(confirmedDetails.toLowerCase())
+        ? item.description
+        : [item.description.trim(), confirmedDetails].filter(Boolean).join(" ");
+      return { ...item, tech: technologies.join(", "), description };
+    })
+    : resume.projects;
 
   return {
     ...resume,
@@ -83,13 +99,18 @@ export function applyConfirmedRequirement(
       ...resume.skills,
       [category]: alreadyListed ? resume.skills[category] : [...resume.skills[category], confirmedKeyword]
     },
-    additionalInformation: alreadyRecorded ? resume.additionalInformation : [...resume.additionalInformation, evidence]
+    projects,
+    additionalInformation: project || alreadyRecorded
+      ? resume.additionalInformation
+      : [...resume.additionalInformation, evidence]
   };
 }
 
 export function applyConfirmedRequirements(resume: Resume, requirements: ConfirmedRequirement[]): Resume {
   return requirements.reduce(
-    (current, requirement) => applyConfirmedRequirement(current, requirement.keyword, requirement.details, requirement.category),
+    (current, requirement) => applyConfirmedRequirement(
+      current, requirement.keyword, requirement.details, requirement.category, requirement.projectIndex
+    ),
     resume
   );
 }

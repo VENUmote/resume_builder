@@ -104,6 +104,36 @@ describe("skill matching", () => {
     expect(emptyResume.skills.technical).toEqual([]);
   });
 
+  it("adds confirmed skill evidence to the selected existing project", () => {
+    const resume: Resume = {
+      ...emptyResume,
+      projects: [{
+        name: "Inventory API",
+        tech: "Node.js, PostgreSQL",
+        description: "Built an inventory service.",
+        link: "",
+        githubLink: "",
+        demoLink: "",
+        duration: "",
+        responsibilities: [],
+        achievements: []
+      }]
+    };
+
+    const updated = applyConfirmedRequirements(resume, [{
+      keyword: "REST APIs",
+      details: "Implemented authenticated stock update endpoints.",
+      category: "technical",
+      projectIndex: 0
+    }]);
+
+    expect(updated.skills.technical).toContain("REST APIs");
+    expect(updated.projects[0].tech).toBe("Node.js, PostgreSQL, REST APIs");
+    expect(updated.projects[0].description).toContain("Implemented authenticated stock update endpoints.");
+    expect(updated.additionalInformation).toEqual([]);
+    expect(resume.projects[0].tech).toBe("Node.js, PostgreSQL");
+  });
+
   it("adds a verified experience skill to its category but does not invent an unsupported skill", () => {
     const resume: Resume = {
       ...emptyResume,
