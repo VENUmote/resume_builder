@@ -1,0 +1,995 @@
+"use client";
+
+import { useEffect, useMemo, useState } from "react";
+import Link from "next/link";
+import { ArrowDownToLine, ArrowRight, Check, ChevronDown, CircleHelp, FileText, Gauge, LoaderCircle, Sparkles, Upload, X } from "lucide-react";
+import ResumePreview from "@/components/ResumePreview";
+import NarsawaLogo from "@/components/NarsawaLogo";
+import { analyzeATS } from "@/lib/ats";
+import { emptyResume, ResumeImportResultSchema, ResumeSchema, type Resume, type ResumeImportResult } from "@/lib/resume";
+import { addVerifiedRequirements, analyzeSkillMatches, applyConfirmedRequirements, hasEquivalentSkill, type ConfirmedRequirement, type SkillMatchStatus } from "@/lib/skill-matching";
+import { isSkillRequirement, resumeSkillCategoryForJD, type JDRequirement } from "@/lib/jd-requirements";
+
+const sampleJD = `Product-minded Frontend Engineer
+About the role
+We are looking for a frontend engineer with 3+ years of experience to build accessible, performant web applications with React, TypeScript, Next.js, and modern CSS. You will collaborate with product, design, and backend teams in an agile environment.
+
+What you'll do
+- Build responsive user interfaces and reusable component systems
+- Improve web performance, accessibility, and Core Web Vitals
+- Write maintainable code and automated tests with Jest and Playwright
+- Contribute to code reviews and mentor teammates
+
+What we're looking for
+- Strong JavaScript, React, TypeScript, HTML, and CSS skills
+- Experience with REST APIs, Git, CI/CD, and cloud platforms
+- Familiarity with design systems and accessibility (WCAG)
+- Clear communication and problem-solving skills
+- Bachelor's degree in Computer Science or equivalent experience`;
+
+const presets = [
+  { id: "classic", name: "Classic", note: "Traditional and clear" },
+  { id: "modern", name: "Modern", note: "A touch more whitespace" },
+  { id: "compact", name: "Compact", note: "More content per page" },
+  { id: "serif", name: "Editorial", note: "Serif headings" },
+  { id: "minimal", name: "Minimal", note: "Quiet and refined" }
+];
+
+type Analysis = {
+  jobTitle: string;
+  company: string;
+  location: string;
+  experience: string;
+  skills: { keyword: string; count: number }[];
+  requirements: JDRequirement[];
+  requiredSkills: string[];
+  preferredSkills: string[];
+  analysisSource: "ai" | "rules";
+  analysisWarning: string;
+};
+type SavedJobDescription = {
+  id: string;
+  jobTitle: string;
+  company: string;
+  location: string;
+  experience: string;
+  description: string;
+  savedAt: string;
+};
+type AccountJobDescription = {
+  id: string;
+  title: string | null;
+  company: string | null;
+  location: string | null;
+  experience: string | null;
+  content: string;
+  createdAt: string;
+};
+function isAccountJobDescription(value: unknown): value is AccountJobDescription {
+  return typeof value === "object" && value !== null
+    && "id" in value && typeof value.id === "string"
+    && "title" in value && (typeof value.title === "string" || value.title === null)
+    && "company" in value && (typeof value.company === "string" || value.company === null)
+    && "location" in value && (typeof value.location === "string" || value.location === null)
+    && "experience" in value && (typeof value.experience === "string" || value.experience === null)
+    && "content" in value && typeof value.content === "string"
+    && "createdAt" in value && typeof value.createdAt === "string";
+}
+const skillStatusLabels: Record<SkillMatchStatus, string> = {
+  verified_match: "Verified",
+  partial_match: "Partial",
+  needs_confirmation: "Confirm import",
+  related_skill: "Related",
+  missing: "Missing"
+};
+const skillStatusStyles: Record<SkillMatchStatus, string> = {
+  verified_match: "bg-[#edf7ef] text-green",
+  partial_match: "bg-blue-50 text-blue-700",
+  needs_confirmation: "bg-violet-50 text-violet-700",
+  related_skill: "bg-amber-50 text-amber-700",
+  missing: "bg-rose-50 text-rose-700"
+};
+function Field({ label, value, onChange, placeholder = "", type = "text" }: {
+  label: string; value: string; onChange: (value: string) => void; placeholder?: string; type?: string;
+}) {
+  return <label className="block text-xs font-semibold text-ink">{label}
+    <input type={type} value={value} onChange={(event) => onChange(event.target.value)} placeholder={placeholder}
+      className="mt-1.5 w-full rounded-xl border border-stone-200 bg-white px-3 py-2.5 text-sm font-normal outline-none transition focus:border-green focus:ring-2 focus:ring-green/10" />
+  </label>;
+}
+
+function ListField({ label, values, onChange, placeholder = "" }: {
+  label: string; values: string[]; onChange: (values: string[]) => void; placeholder?: string;
+}) {
+  return <label className="block text-xs font-semibold text-ink">{label}
+    <textarea value={values.join("\n")} onChange={(event) => onChange(event.target.value.split("\n").filter((line) => line.length > 0))}
+      placeholder={placeholder} className="mt-1.5 min-h-16 w-full resize-y rounded-xl border border-stone-200 bg-white px-3 py-2.5 text-sm font-normal outline-none focus:border-green" />
+  </label>;
+}
+
+export default function Home({ initialResume, initialJobDescription, resumeId }: { initialResume?: Resume; initialJobDescription?: string; resumeId?: string }) {
+  const [resume, setResume] = useState<Resume>(initialResume ?? emptyResume);
+  const [jobDescription, setJobDescription] = useState("");
+  const [jobTitle, setJobTitle] = useState("");
+  const [company, setCompany] = useState("");
+  const [jobLocation, setJobLocation] = useState("");
+  const [experienceRequirements, setExperienceRequirements] = useState("");
+  const [savedJobDescriptions, setSavedJobDescriptions] = useState<SavedJobDescription[]>([]);
+  const [analysis, setAnalysis] = useState<Analysis | null>(null);
+  const [template, setTemplate] = useState("classic");
+  const [paperSize, setPaperSize] = useState<"A4" | "Letter">("Letter");
+  const [notice, setNotice] = useState("");
+  const [busy, setBusy] = useState("");
+  const [modal, setModal] = useState(false);
+  const [saved, setSaved] = useState(false);
+  const [showEditor, setShowEditor] = useState(true);
+  const [savedId, setSavedId] = useState(resumeId);
+  const [pendingImport, setPendingImport] = useState<ResumeImportResult | null>(null);
+  const [reviewingImport, setReviewingImport] = useState(false);
+  const [resumeBeforeImport, setResumeBeforeImport] = useState<Resume | null>(null);
+  const [importStage, setImportStage] = useState("");
+  const [selectedSkills, setSelectedSkills] = useState<Record<string, boolean>>({});
+  const [skillEvidence, setSkillEvidence] = useState<Record<string, string>>({});
+  const [addedSkills, setAddedSkills] = useState<Record<string, boolean>>({});
+
+  useEffect(() => {
+    if (initialResume) {
+      setResume(initialResume);
+      setJobDescription(initialJobDescription ?? "");
+      setSavedId(resumeId);
+      return;
+    }
+    try {
+      const savedResume = localStorage.getItem("forma-resume");
+      const savedJD = localStorage.getItem("forma-jd");
+      if (savedResume) setResume(JSON.parse(savedResume));
+      if (savedJD) setJobDescription(savedJD);
+    } catch { setNotice("Saved draft could not be loaded."); }
+  }, [initialJobDescription, initialResume, resumeId]);
+
+  useEffect(() => {
+    try {
+      const saved = localStorage.getItem("forma-jd-library");
+      if (!saved) return;
+      const parsed: unknown = JSON.parse(saved);
+      if (!Array.isArray(parsed)) throw new Error("Saved job descriptions have an invalid format.");
+      const valid = parsed.filter((item): item is SavedJobDescription =>
+        Boolean(item)
+        && typeof item.id === "string"
+        && typeof item.jobTitle === "string"
+        && typeof item.company === "string"
+        && typeof item.location === "string"
+        && typeof item.experience === "string"
+        && typeof item.description === "string"
+        && typeof item.savedAt === "string"
+      );
+      setSavedJobDescriptions(valid.slice(0, 20));
+    } catch (error) {
+      console.error("Could not load saved job descriptions", error);
+      setNotice("Saved job descriptions could not be loaded.");
+    }
+  }, []);
+
+  useEffect(() => {
+    let active = true;
+    async function loadAccountJobDescriptions() {
+      try {
+        const response = await fetch("/api/job-descriptions");
+        if (response.status === 401) return;
+        if (!response.ok) throw new Error("Could not load job descriptions from your account.");
+        const data = await response.json();
+        if (!Array.isArray(data.jobDescriptions)) throw new Error("The account returned an invalid saved job list.");
+        const accountJobs: SavedJobDescription[] = data.jobDescriptions
+          .filter(isAccountJobDescription)
+          .map((item: AccountJobDescription) => ({
+            id: item.id,
+            jobTitle: item.title || "Untitled role",
+            company: item.company || "",
+            location: item.location || "",
+            experience: item.experience || "",
+            description: item.content,
+            savedAt: item.createdAt
+          }));
+        if (active) {
+          setSavedJobDescriptions((current) => {
+            const existing = new Set(current.map((item) => item.id));
+            const merged = [...current, ...accountJobs.filter((item) => !existing.has(item.id))].slice(0, 20);
+            try {
+              localStorage.setItem("forma-jd-library", JSON.stringify(merged));
+            } catch (error) {
+              console.error("Could not cache account job descriptions on this device", error);
+            }
+            return merged;
+          });
+        }
+      } catch (error) {
+        console.error("Could not load account job descriptions", error);
+        if (active) setNotice("Could not load saved job descriptions from your account. Device-saved descriptions remain available.");
+      }
+    }
+
+    void loadAccountJobDescriptions();
+    return () => { active = false; };
+  }, []);
+
+  const ats = useMemo(() => analyzeATS(resume, jobDescription), [resume, jobDescription]);
+  function updatePersonal(key: keyof Resume["personal"], value: string) {
+    setResume((current) => ({ ...current, personal: { ...current.personal, [key]: value } }));
+  }
+  function updateExperience(index: number, patch: Partial<Resume["experience"][number]>) {
+    setResume((current) => ({ ...current, experience: current.experience.map((item, i) => i === index ? { ...item, ...patch } : item) }));
+  }
+  async function analyzeJD() {
+    setBusy("analyze"); setNotice("");
+    try {
+      const response = await fetch("/api/jd/analyze", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ description: jobDescription, jobTitle, company, location: jobLocation, experience: experienceRequirements })
+      });
+      const data = await response.json();
+      if (!response.ok) throw new Error(data.error);
+      setAnalysis(data);
+      setJobTitle(data.jobTitle || jobTitle);
+      setCompany(data.company || company);
+      setJobLocation(data.location || jobLocation);
+      setExperienceRequirements(data.experience || experienceRequirements);
+      if (!reviewingImport) {
+        const supportedSkills = data.requirements
+          .filter(isSkillRequirement)
+          .map((requirement: JDRequirement) => ({ keyword: requirement.keyword, category: requirement.category }));
+        setResume((current) => addVerifiedRequirements(current, supportedSkills));
+      }
+      setNotice(data.analysisWarning || "");
+    } catch (error) { setNotice(error instanceof Error ? error.message : "Could not analyze the job description."); }
+    finally { setBusy(""); }
+  }
+  async function uploadJobDescription(file?: File) {
+    if (!file) return;
+    setBusy("jd-upload"); setNotice("");
+    try {
+      const form = new FormData();
+      form.set("file", file);
+      const response = await fetch("/api/jd/parse", { method: "POST", body: form });
+      const data = await response.json();
+      if (!response.ok) throw new Error(data.error || "Could not read the job-description file.");
+      if (typeof data.text !== "string" || !data.text.trim()) throw new Error("No readable job-description text was found.");
+      setJobDescription(data.text);
+      setJobTitle("");
+      setCompany("");
+      setJobLocation("");
+      setExperienceRequirements("");
+      setAnalysis(null);
+      setSelectedSkills({});
+      setSkillEvidence({});
+      setAddedSkills({});
+      setNotice(`Loaded ${file.name}${data.usedOCR ? " using OCR" : ""}. Review the text, then analyze it.`);
+    } catch (error) {
+      setNotice(error instanceof Error ? error.message : "Could not read the job-description file.");
+    } finally {
+      setBusy("");
+    }
+  }
+  function loadSavedJobDescription(id: string) {
+    const saved = savedJobDescriptions.find((item) => item.id === id);
+    if (!saved) return;
+    setJobDescription(saved.description);
+    setJobTitle(saved.jobTitle);
+    setCompany(saved.company);
+    setJobLocation(saved.location);
+    setExperienceRequirements(saved.experience);
+    setAnalysis(null);
+    setSelectedSkills({});
+    setSkillEvidence({});
+    setAddedSkills({});
+    setNotice("Saved job description loaded. Analyze it to refresh the requirement matches.");
+  }
+  async function saveJobDescription() {
+    if (jobDescription.trim().length < 30) {
+      setNotice("Add a complete job description before saving it.");
+      return;
+    }
+
+    const saved: SavedJobDescription = {
+      id: crypto.randomUUID(),
+      jobTitle: jobTitle.trim() || analysis?.jobTitle || "Untitled role",
+      company: company.trim(),
+      location: jobLocation.trim(),
+      experience: experienceRequirements.trim(),
+      description: jobDescription.trim(),
+      savedAt: new Date().toISOString()
+    };
+    const updated = [saved, ...savedJobDescriptions].slice(0, 20);
+    try {
+      localStorage.setItem("forma-jd-library", JSON.stringify(updated));
+      setSavedJobDescriptions(updated);
+    } catch (error) {
+      console.error("Could not save this job description on the device", error);
+      setNotice("This job description could not be saved on this device.");
+      return;
+    }
+
+    setBusy("save-jd");
+    let syncMessage = "";
+    try {
+      const response = await fetch("/api/job-descriptions", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          title: saved.jobTitle,
+          company: saved.company,
+          location: saved.location,
+          experience: saved.experience,
+          content: saved.description
+        })
+      });
+      if (response.status === 401) {
+        syncMessage = "Job description saved on this device. Sign in to sync it to your dashboard.";
+      } else if (!response.ok) {
+        const data = await response.json();
+        syncMessage = `Saved on this device; account sync failed: ${data.error || "Could not save to your account."}`;
+      } else {
+        const data = await response.json();
+        if (typeof data.id === "string") {
+          const synced = updated.map((item) => item.id === saved.id ? { ...item, id: data.id } : item);
+          setSavedJobDescriptions(synced);
+          try {
+            localStorage.setItem("forma-jd-library", JSON.stringify(synced));
+          } catch (error) {
+            console.error("Could not cache the account job description locally", error);
+            syncMessage = "Job description saved to your account, but the device copy could not be updated.";
+          }
+        }
+        if (!syncMessage) syncMessage = "Job description saved on this device and to your account.";
+      }
+    } catch (error) {
+      console.error("Could not sync saved job description", error);
+      syncMessage = "Job description saved on this device, but account sync failed. Check your connection and sign-in.";
+    } finally {
+      setBusy("");
+    }
+    setNotice(syncMessage);
+  }
+  function updateSkillEvidence(keyword: string, details: string) {
+    setSkillEvidence((current) => ({ ...current, [keyword]: details }));
+  }
+  async function applySelectedSkills() {
+    const selected = questionMatches.filter((match) => selectedSkills[match.keyword]);
+    if (selected.length === 0) {
+      setNotice("Select the skills you genuinely have before adding them.");
+      return;
+    }
+
+    const missingEvidence = selected.filter((match) => !skillEvidence[match.keyword]?.trim());
+    if (missingEvidence.length > 0) {
+      setNotice(`Add a real example for each selected skill: ${missingEvidence.map((match) => match.keyword).join(", ")}.`);
+      return;
+    }
+
+    const confirmedRequirements: ConfirmedRequirement[] = [];
+    for (const match of selected) {
+      const requirement = analysis?.requirements.find((item) => item.keyword === match.keyword);
+      if (!requirement || !isSkillRequirement(requirement)) {
+        setNotice(`Could not find a skill category for ${match.keyword}. Reanalyze the job description.`);
+        return;
+      }
+      confirmedRequirements.push({
+        keyword: match.keyword,
+        details: skillEvidence[match.keyword]?.trim() ?? "",
+        category: resumeSkillCategoryForJD(requirement.category)
+      });
+    }
+
+    const updatedResume = applyConfirmedRequirements(resume, confirmedRequirements);
+    setResume(updatedResume);
+    if (pendingImport && !reviewingImport) {
+      setPendingImport((current) => {
+        if (!current) return current;
+        const confirmedResume = applyConfirmedRequirements(current.profile.confirmedResume, confirmedRequirements);
+        return {
+          ...current,
+          resume: confirmedResume,
+          profile: { ...current.profile, confirmedResume }
+        };
+      });
+    }
+    try {
+      localStorage.setItem("forma-resume", JSON.stringify(updatedResume));
+      localStorage.setItem("forma-jd", jobDescription);
+    } catch (error) {
+      console.error("Could not save confirmed skills on this device", error);
+      setNotice("Skills were added to the current resume, but could not be saved on this device. Use Save draft and try again.");
+      return;
+    }
+
+    if (savedId) {
+      try {
+        const response = await fetch("/api/resumes", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            id: savedId,
+            resume: updatedResume,
+            jobDescription,
+            title: `${updatedResume.personal.name || "Untitled"} Resume`
+          })
+        });
+        if (response.ok) {
+          const result = await response.json();
+          setSavedId(result.id);
+        } else if (response.status !== 401) {
+          const result = await response.json();
+          throw new Error(result.error || "Could not sync confirmed skills to your account.");
+        }
+      } catch (error) {
+        console.error("Could not sync confirmed skills to the account", error);
+        setNotice("Skills were added and saved on this device, but account sync failed. Use Save draft to retry.");
+        return;
+      }
+    }
+    setSelectedSkills({});
+    setAddedSkills((current) => {
+      const next = { ...current };
+      for (const match of selected) next[match.keyword] = true;
+      return next;
+    });
+    setNotice(`${selected.length} confirmed ${selected.length === 1 ? "skill was" : "skills were"} added. Review the resume before exporting.`);
+  }
+  function toggleAllUnverifiedSkills() {
+    const selectAll = questionMatches.some((match) => !selectedSkills[match.keyword]);
+    setSelectedSkills((current) => questionMatches.reduce(
+      (next, match) => ({ ...next, [match.keyword]: selectAll }),
+      current
+    ));
+    setNotice("");
+  }
+  async function uploadResume(file?: File) {
+    if (!file) return;
+    setBusy("upload"); setNotice("");
+    setImportStage(`Uploading ${file.name}…`);
+    const form = new FormData(); form.set("file", file);
+    try {
+      setImportStage("Reading the document, extracting sections, and validating the profile…");
+      const response = await fetch("/api/resume/parse", { method: "POST", body: form });
+      const data = await response.json();
+      if (!response.ok) throw new Error(data.error);
+      const parsed = ResumeImportResultSchema.safeParse(data);
+      if (!parsed.success) throw new Error("Resume extraction returned an invalid profile. Your current resume has not been changed.");
+      const imported = parsed.data;
+      setPendingImport(imported);
+      setReviewingImport(false);
+      setResumeBeforeImport(null);
+      setImportStage("Extraction complete. Review the original text and fields before using them.");
+      setNotice(imported.persistenceWarning || "");
+    } catch (error) { setNotice(error instanceof Error ? error.message : "Could not import that resume."); }
+    finally { setBusy(""); }
+  }
+  function reviewImport() {
+    if (!pendingImport) return;
+    setResumeBeforeImport(resume);
+    setResume(pendingImport.profile.confirmedResume);
+    setReviewingImport(true);
+    setShowEditor(true);
+    setNotice("Review and correct the extracted fields below. The previous working resume is kept until you confirm.");
+  }
+  function discardImport() {
+    if (reviewingImport && resumeBeforeImport) setResume(resumeBeforeImport);
+    setPendingImport(null);
+    setReviewingImport(false);
+    setResumeBeforeImport(null);
+    setImportStage("");
+    setNotice("");
+  }
+  async function confirmImport() {
+    if (!pendingImport) return;
+    setBusy("profile"); setNotice("");
+    try {
+      const confirmedResume = ResumeSchema.parse(resume);
+      let version = pendingImport.profile.version + 1;
+      if (pendingImport.persisted && pendingImport.profileId) {
+        const response = await fetch("/api/resume/master-profile", {
+          method: "PUT",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ profileId: pendingImport.profileId, confirmedResume })
+        });
+        const data = await response.json();
+        if (!response.ok) throw new Error(data.error || "Could not save your Master Profile corrections.");
+        version = data.version;
+      } else {
+        localStorage.setItem("forma-master-profile", JSON.stringify({
+          ...pendingImport.profile,
+          confirmedResume,
+          confirmedAt: new Date().toISOString(),
+          version
+        }));
+      }
+      setPendingImport(null);
+      setReviewingImport(false);
+      setResumeBeforeImport(null);
+      setImportStage("Master Profile confirmed");
+      setNotice(pendingImport.persisted
+        ? `Master Profile confirmed and saved as version ${version}. The original upload remains preserved.`
+        : "Master Profile confirmed in this browser. Sign in to preserve the original file and profile history in your account.");
+    } catch (error) {
+      setNotice(error instanceof Error ? error.message : "Could not confirm the extracted profile.");
+    } finally {
+      setBusy("");
+    }
+  }
+  async function tailorResume() {
+    setBusy("tailor"); setNotice("");
+    try {
+      const response = await fetch("/api/resume/generate", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ resume, jobDescription }) });
+      const data = await response.json();
+      if (!response.ok) throw new Error(data.error);
+      setResume(data.resume);
+      setNotice("Resume tailored. Review all AI suggestions for accuracy before exporting.");
+    } catch (error) { setNotice(error instanceof Error ? error.message : "Could not tailor this resume."); }
+    finally { setBusy(""); }
+  }
+  async function saveResume() {
+    try {
+      const response = await fetch("/api/resumes", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ id: savedId, resume, jobDescription, title: `${resume.personal.name || "Untitled"} Resume` })
+      });
+      if (response.ok) {
+        const result = await response.json();
+        setSavedId(result.id);
+      } else if (response.status === 401) {
+        setNotice("Saved on this device. Sign in to sync it to your dashboard.");
+      } else {
+        const result = await response.json();
+        throw new Error(result.error || "Could not save your resume.");
+      }
+      localStorage.setItem("forma-resume", JSON.stringify(resume));
+      localStorage.setItem("forma-jd", jobDescription);
+      const items = JSON.parse(localStorage.getItem("forma-history") ?? "[]") as { name: string; score: number; savedAt: string }[];
+      const item = { name: resume.personal.name || "Untitled resume", score: ats.score, savedAt: new Date().toISOString() };
+      localStorage.setItem("forma-history", JSON.stringify([item, ...items.filter((entry) => entry.name !== item.name)].slice(0, 5)));
+      setSaved(true); window.setTimeout(() => setSaved(false), 1800);
+    } catch (error) { setNotice(error instanceof Error ? error.message : "Could not save your resume."); }
+  }
+  async function downloadDocx() {
+    setBusy("export");
+    try {
+      const response = await fetch("/api/export/docx", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ resume, jobTitle: analysis?.jobTitle || jobDescription.split(/\r?\n/).find((line) => line.trim()) || "" }) });
+      if (!response.ok) { const result = await response.json(); throw new Error(result.error); }
+      const blob = await response.blob();
+      const anchor = document.createElement("a");
+      anchor.href = URL.createObjectURL(blob);
+      anchor.download = `${filenameBase()}.docx`;
+      anchor.click(); URL.revokeObjectURL(anchor.href); setModal(false);
+    } catch (error) { setNotice(error instanceof Error ? error.message : "Could not export the Word document."); }
+    finally { setBusy(""); }
+  }
+  function printResume() {
+    document.title = filenameBase();
+    setModal(false);
+    window.setTimeout(() => window.print(), 100);
+  }
+  function filenameBase() {
+    const safePart = (value: string) => value.trim().replace(/[^a-z0-9]+/gi, "_").replace(/^_|_$/g, "");
+    const title = analysis?.jobTitle || jobDescription.split(/\r?\n/).find((line) => line.trim()) || "";
+    return [safePart(resume.personal.name || "Resume"), safePart(title), "Resume"].filter(Boolean).join("_");
+  }
+
+  const frequency = analysis?.skills ?? ats.keywordFrequency;
+  const verifiedProfile = reviewingImport && resumeBeforeImport ? resumeBeforeImport : resume;
+  const unconfirmedProfile = reviewingImport ? resume : pendingImport?.profile.originalResume;
+  const requirements = analysis?.requirements ?? [];
+  const skillRequirements = requirements.filter(isSkillRequirement);
+  const skillMatches = useMemo(
+    () => analyzeSkillMatches(skillRequirements, verifiedProfile, unconfirmedProfile),
+    [skillRequirements, verifiedProfile, unconfirmedProfile]
+  );
+  const questionMatches = skillMatches.filter((match) =>
+    ["missing", "partial_match", "needs_confirmation", "related_skill"].includes(match.status)
+    && !addedSkills[match.keyword]
+  );
+  const matchedRequirementCount = skillMatches.filter((match) => match.status === "verified_match").length;
+  const percentColor = ats.score >= 80 ? "text-green" : ats.score >= 60 ? "text-amber-600" : "text-rose-600";
+  return (
+    <main className="narsawa-builder min-h-screen">
+      <div className="no-print">
+        <header className="border-b border-stone-200 bg-white">
+          <div className="mx-auto flex max-w-[1440px] items-center justify-between px-6 py-4">
+            <Link href="/" className="flex items-center gap-2.5 text-lg font-bold tracking-tight"><NarsawaLogo /></Link>
+            <div className="hidden items-center gap-3 text-xs text-muted md:flex"><a href="/dashboard" className="font-semibold hover:text-green">Dashboard</a><a href="/signin" className="rounded-full bg-lime/50 px-3 py-1.5 font-semibold text-green">Sign in</a><span className="grid h-8 w-8 place-items-center rounded-full bg-stone-100 font-bold text-ink">{resume.personal.name.charAt(0) || "Y"}</span></div>
+          </div>
+        </header>
+        <section className="mx-auto max-w-[1440px] px-6 pb-5 pt-9">
+          <div className="flex flex-wrap items-end justify-between gap-4">
+            <div>
+              <p className="mb-2 text-xs font-bold uppercase tracking-[.18em] text-green">Your next opportunity starts here</p>
+              <h1 className="text-3xl font-semibold tracking-tight sm:text-[38px]">Make your experience <span className="text-green">impossible to miss.</span></h1>
+              <p className="mt-2 max-w-2xl text-sm text-muted">Shape your story around the role. Get clear, practical feedback before you apply.</p>
+            </div>
+            <div className="flex gap-2">
+              <button onClick={saveResume} className="rounded-xl border border-stone-200 bg-white px-4 py-2.5 text-sm font-semibold shadow-sm hover:border-green">{saved ? <><Check className="mr-1 inline" size={15} /> Saved</> : "Save draft"}</button>
+              <button onClick={() => setModal(true)} className="rounded-xl bg-ink px-4 py-2.5 text-sm font-semibold text-white shadow-sm hover:bg-green"><ArrowDownToLine className="mr-1.5 inline" size={16} /> Export</button>
+            </div>
+          </div>
+          <div className="mt-7 flex flex-wrap items-center gap-2 text-xs font-semibold text-muted">
+            <span className="grid h-7 w-7 place-items-center rounded-full bg-green text-white">1</span><span className="text-ink">Job description</span><ArrowRight size={14} className="mx-1" />
+            <span className="grid h-7 w-7 place-items-center rounded-full bg-green text-white">2</span><span className="text-ink">Your experience</span><ArrowRight size={14} className="mx-1" />
+            <span className="grid h-7 w-7 place-items-center rounded-full bg-stone-200">3</span><span>Review & export</span>
+          </div>
+        </section>
+        <section className="mx-auto grid max-w-[1440px] grid-cols-1 items-start gap-5 px-6 pb-12 xl:grid-cols-[minmax(330px,0.78fr)_minmax(480px,1.22fr)]">
+          <div className="space-y-4">
+            <section className="rounded-2xl border border-stone-200 bg-white p-5 shadow-card">
+              <div className="mb-3 flex items-center justify-between">
+                <div><p className="text-sm font-bold">Start with the job description</p><p className="mt-1 text-xs text-muted">We’ll surface the skills and language that matter.</p></div>
+                <span className="grid h-9 w-9 place-items-center rounded-xl bg-[#eff6ed] text-green"><FileText size={17} /></span>
+              </div>
+              <div className="mb-3 grid grid-cols-2 gap-2">
+                <Field label="Job title" value={jobTitle} onChange={setJobTitle} placeholder="Software Engineer" />
+                <Field label="Company" value={company} onChange={setCompany} placeholder="Company name" />
+                <Field label="Job location" value={jobLocation} onChange={setJobLocation} placeholder="Austin, TX or Remote" />
+                <Field label="Experience requirements" value={experienceRequirements} onChange={setExperienceRequirements} placeholder="3+ years" />
+              </div>
+              {savedJobDescriptions.length > 0 && <label className="mb-3 block text-[11px] font-semibold">
+                Load a saved job description
+                <select defaultValue="" onChange={(event) => loadSavedJobDescription(event.target.value)} className="mt-1 w-full rounded-lg border border-stone-200 bg-white px-2.5 py-2 text-xs">
+                  <option value="">Choose a saved JD</option>
+                  {savedJobDescriptions.map((saved) => <option key={saved.id} value={saved.id}>
+                    {[saved.jobTitle, saved.company].filter(Boolean).join(" · ")} — {new Date(saved.savedAt).toLocaleDateString()}
+                  </option>)}
+                </select>
+              </label>}
+              <textarea value={jobDescription} onChange={(event) => { setJobDescription(event.target.value); setAnalysis(null); setSelectedSkills({}); setSkillEvidence({}); setAddedSkills({}); }} placeholder="Paste the complete job description here…" className="h-40 w-full resize-y rounded-xl border border-stone-200 bg-paper p-3 text-sm leading-6 outline-none focus:border-green focus:ring-2 focus:ring-green/10" />
+              <div className="mt-3 flex flex-wrap items-center justify-between gap-2">
+                <span className="text-[11px] text-muted">{jobDescription.trim().split(/\s+/).filter(Boolean).length} words</span>
+                <div className="flex flex-wrap gap-2">
+                  <button onClick={() => {
+                    setJobDescription(sampleJD);
+                    setJobTitle("Product-minded Frontend Engineer");
+                    setCompany("");
+                    setJobLocation("");
+                    setExperienceRequirements("3+ years");
+                    setAnalysis(null);
+                    setSelectedSkills({});
+                    setSkillEvidence({});
+                    setAddedSkills({});
+                  }} className="rounded-lg px-2.5 py-2 text-xs font-semibold text-green hover:bg-green/5">Use sample</button>
+                  <label className="cursor-pointer rounded-lg border border-stone-200 bg-white px-2.5 py-2 text-xs font-semibold hover:border-green">
+                    {busy === "jd-upload" ? "Reading JD…" : "Upload JD"}
+                    <input type="file" accept=".pdf,.docx,.txt,.png,.jpg,.jpeg,.webp,.tif,.tiff" className="hidden" disabled={busy === "jd-upload"}
+                      onChange={(event) => { void uploadJobDescription(event.target.files?.[0]); event.currentTarget.value = ""; }} />
+                  </label>
+                  <button disabled={busy === "save-jd" || jobDescription.trim().length < 30} onClick={() => void saveJobDescription()}
+                    className="rounded-lg border border-stone-200 bg-white px-2.5 py-2 text-xs font-semibold hover:border-green disabled:opacity-50">
+                    {busy === "save-jd" ? "Saving…" : "Save JD"}
+                  </button>
+                  <button disabled={busy === "analyze" || busy === "jd-upload"} onClick={analyzeJD} className="rounded-lg bg-green px-3.5 py-2 text-xs font-semibold text-white hover:bg-[#1d6549] disabled:opacity-60">
+                    {busy === "analyze" ? <LoaderCircle className="inline animate-spin" size={14} /> : <Sparkles className="mr-1 inline" size={13} />} Analyze Job Description
+                  </button>
+                </div>
+              </div>
+              {analysis && <div className="mt-4 rounded-xl bg-[#f5f8f2] p-3.5">
+                <div className="flex justify-between gap-2 text-xs">
+                  <div>
+                    <p className="font-bold">{analysis.jobTitle || "Role insights"}</p>
+                    <p className="mt-1 text-[10px] text-muted">{[analysis.company, analysis.location, analysis.experience].filter(Boolean).join(" · ") || "Job details analyzed across the full description"}</p>
+                  </div>
+                  <button aria-label="Close insights" onClick={() => setAnalysis(null)}><X size={14} /></button>
+                </div>
+                <p className="mt-2 text-[10px] text-muted">{analysis.analysisSource === "ai" ? "AI-assisted analysis" : "Built-in full-text analysis"}</p>
+                {analysis.analysisWarning && <p className="mt-2 rounded-lg bg-amber-50 p-2 text-[10px] leading-4 text-amber-900">{analysis.analysisWarning}</p>}
+                <div className="mt-3 flex max-h-32 flex-wrap gap-1.5 overflow-y-auto">{skillRequirements.map((item) => <span key={item.keyword} className="rounded-full border border-green/10 bg-white px-2.5 py-1 text-[11px] text-green">{item.keyword}<span className="ml-1 text-muted">×{item.count}</span></span>)}</div>
+                <div className="mt-4 rounded-lg border border-stone-200 bg-white p-3">
+                  <div className="flex items-center justify-between gap-2">
+                    <p className="text-[11px] font-bold">JD requirement match</p>
+                    <span className="text-[10px] text-muted">
+                      {skillMatches.length ? `${matchedRequirementCount}/${skillMatches.length} skills matched` : "No skill requirements found"}
+                    </span>
+                  </div>
+                  <p className="mt-1 text-[10px] leading-4 text-muted">
+                    Skills already supported by your verified resume are added to the appropriate skill group. For every other skill, select only what you genuinely have and provide an example. Education and certifications require manual review.
+                  </p>
+                  {requirements.length > 0 ? <div className="mt-2 max-h-96 space-y-2 overflow-y-auto pr-1">
+                    {requirements.map((requirement) => {
+                      const match = skillMatches.find((item) => item.keyword === requirement.keyword);
+                      const status = match ? skillStatusLabels[match.status] : "Manual review";
+                      const statusStyle = match ? skillStatusStyles[match.status] : "bg-stone-100 text-muted";
+                      return <div key={requirement.keyword} className="flex items-center gap-1.5 text-[10px]">
+                        <div className="min-w-0 flex-1">
+                          <div className="flex flex-wrap items-center gap-1.5">
+                            <span className="font-semibold">{requirement.keyword}</span>
+                            <span className="rounded bg-stone-100 px-1.5 py-0.5 text-muted">{requirement.category.replace(/_/g, " ")}</span>
+                            <span className={`rounded px-1.5 py-0.5 ${requirement.importance === "critical" ? "bg-rose-100 text-rose-800" : requirement.importance === "high" ? "bg-amber-100 text-amber-800" : requirement.importance === "medium" ? "bg-blue-50 text-blue-700" : "bg-stone-100 text-muted"}`}>{requirement.importance}</span>
+                            <span className={`rounded px-1.5 py-0.5 ${requirement.requirementType === "mandatory" ? "bg-blue-50 text-blue-700" : requirement.requirementType === "preferred" ? "bg-violet-50 text-violet-700" : "bg-stone-100 text-muted"}`}>{requirement.requirementType}</span>
+                            <span className={`rounded px-1.5 py-0.5 ${statusStyle}`}>{status}</span>
+                          </div>
+                          {requirement.exactWording.length > 0 && <details className="mt-1 text-muted">
+                            <summary className="cursor-pointer">JD wording and context</summary>
+                            <ul className="mt-1 space-y-1 pl-3">
+                              {requirement.exactWording.map((wording, index) => <li key={`${wording}-${index}`}>“{wording}”</li>)}
+                            </ul>
+                            <p className="mt-1">Context: {requirement.context.join(" · ")}</p>
+                          </details>}
+                          {match?.evidence && <p className="mt-1 text-muted">{match.evidence}</p>}
+                        </div>
+                      </div>;
+                    })}
+                  </div> : <p className="mt-2 text-[10px] leading-4 text-muted">
+                    No explicit requirements were identified. Review the complete description and add any additional requirements manually.
+                  </p>}
+                </div>
+              </div>}
+            </section>
+
+            <section className="rounded-2xl border border-stone-200 bg-white p-5 shadow-card">
+              <div className="flex items-center justify-between">
+                <div><p className="text-sm font-bold">Your experience</p><p className="mt-1 text-xs text-muted">Start with a resume or build one section by section.</p></div>
+              </div>
+              <div
+                id="resume-upload"
+                onDragOver={(event) => event.preventDefault()}
+                onDrop={(event) => { event.preventDefault(); void uploadResume(event.dataTransfer.files[0]); }}
+                className="mt-4 flex flex-wrap items-center justify-between gap-3 rounded-xl border border-dashed border-stone-300 bg-paper px-4 py-3"
+              >
+                <div className="flex items-center gap-2 text-xs text-muted">
+                  {busy === "upload" ? <LoaderCircle className="animate-spin text-green" size={16} /> : <Upload className="text-green" size={16} />}
+                  <span>{busy === "upload" ? importStage : "Drop a resume here or browse — PDF, DOCX, TXT, PNG, JPG, WEBP, TIFF (10 MB max)"}</span>
+                </div>
+                <label className="cursor-pointer rounded-lg border border-stone-200 bg-white px-3 py-2 text-xs font-semibold hover:border-green">
+                  Browse files
+                  <input
+                    type="file"
+                    accept=".pdf,.docx,.txt,.png,.jpg,.jpeg,.webp,.tif,.tiff"
+                    className="hidden"
+                    disabled={busy === "upload"}
+                    onChange={(event) => { void uploadResume(event.target.files?.[0]); event.currentTarget.value = ""; }}
+                  />
+                </label>
+              </div>
+              {pendingImport && <div className="mt-4 rounded-xl border border-green/20 bg-[#f7faf4] p-4" aria-live="polite">
+                <div className="flex flex-wrap items-start justify-between gap-2">
+                  <div>
+                    <p className="text-xs font-bold">Resume extracted — review before applying</p>
+                    <p className="mt-1 text-[11px] text-muted">{pendingImport.profile.fileName} · {Math.round(pendingImport.profile.extractionConfidence * 100)}% extraction confidence{pendingImport.parsing.usedOCR ? " · OCR used" : ""}{pendingImport.parsing.usedAI ? " · AI-assisted extraction" : ""}</p>
+                  </div>
+                  <span className={`rounded-full px-2 py-1 text-[10px] font-semibold ${pendingImport.persisted ? "bg-green/10 text-green" : "bg-amber-100 text-amber-800"}`}>
+                    {pendingImport.persisted ? "Original saved to account" : "Not saved to account"}
+                  </span>
+                </div>
+                <p className="mt-3 text-[11px] text-muted">
+                  {pendingImport.profile.confirmedResume.experience.length} experience · {pendingImport.profile.confirmedResume.internships.length} internships · {pendingImport.profile.confirmedResume.education.length} education · {pendingImport.profile.confirmedResume.projects.length} projects · {pendingImport.profile.confirmedResume.certifications.length} certifications
+                </p>
+                {pendingImport.profile.warnings.length > 0 && <ul className="mt-3 space-y-1 text-[11px] text-amber-800">{pendingImport.profile.warnings.map((warning) => <li key={warning}>• {warning}</li>)}</ul>}
+                <details className="mt-3">
+                  <summary className="cursor-pointer text-[11px] font-semibold text-green">Show original extracted text</summary>
+                  <pre className="mt-2 max-h-48 overflow-auto whitespace-pre-wrap rounded-lg bg-white p-3 text-[10px] leading-4 text-muted">{pendingImport.profile.originalText}</pre>
+                </details>
+                <div className="mt-3 flex flex-wrap gap-2">
+                  {reviewingImport
+                    ? <>
+                      <button disabled={busy === "profile"} onClick={confirmImport} className="rounded-lg bg-green px-3 py-2 text-xs font-semibold text-white disabled:opacity-50">
+                        {busy === "profile" ? <LoaderCircle className="mr-1 inline animate-spin" size={13} /> : <Check className="mr-1 inline" size={13} />} Confirm corrected profile
+                      </button>
+                      <button onClick={discardImport} className="rounded-lg border border-stone-200 bg-white px-3 py-2 text-xs font-semibold">Discard import</button>
+                      <span className="self-center text-[10px] text-muted">Edit the extracted fields in the form before confirming.</span>
+                    </>
+                    : <>
+                      <button onClick={reviewImport} className="rounded-lg bg-green px-3 py-2 text-xs font-semibold text-white">Review & edit fields</button>
+                      <button onClick={discardImport} className="rounded-lg border border-stone-200 bg-white px-3 py-2 text-xs font-semibold">Keep current resume</button>
+                    </>}
+                </div>
+              </div>}
+              <button onClick={() => setShowEditor(!showEditor)} className="mt-4 flex w-full items-center justify-between border-t border-stone-100 pt-4 text-left text-xs font-semibold text-muted">
+                Guided resume details <ChevronDown className={`transition ${showEditor ? "rotate-180" : ""}`} size={16} />
+              </button>
+              {showEditor && <div className="mt-3 space-y-5">
+                <div className="grid grid-cols-2 gap-3">
+                  <Field label="Full name" value={resume.personal.name} onChange={(v) => updatePersonal("name", v)} placeholder="Jordan Lee" />
+                  <Field label="Email" type="email" value={resume.personal.email} onChange={(v) => updatePersonal("email", v)} placeholder="jordan@email.com" />
+                  <Field label="Phone" value={resume.personal.phone} onChange={(v) => updatePersonal("phone", v)} placeholder="+1 555 010 1234" />
+                  <Field label="Location" value={resume.personal.location} onChange={(v) => updatePersonal("location", v)} placeholder="Austin, TX" />
+                  <Field label="LinkedIn" value={resume.personal.linkedin} onChange={(v) => updatePersonal("linkedin", v)} placeholder="linkedin.com/in/you" />
+                  <Field label="GitHub" value={resume.personal.github} onChange={(v) => updatePersonal("github", v)} placeholder="github.com/you" />
+                  <Field label="Portfolio" value={resume.personal.portfolio} onChange={(v) => updatePersonal("portfolio", v)} placeholder="yourportfolio.com" />
+                  <Field label="Website" value={resume.personal.website} onChange={(v) => updatePersonal("website", v)} placeholder="yourwebsite.com" />
+                </div>
+                <label className="block text-xs font-semibold">Professional summary
+                  <textarea value={resume.summary} onChange={(event) => setResume({ ...resume, summary: event.target.value })} placeholder="A concise introduction aligned to your target role…" className="mt-1.5 h-24 w-full resize-y rounded-xl border border-stone-200 px-3 py-2.5 text-sm font-normal outline-none focus:border-green" />
+                </label>
+                <div className="space-y-4">
+                  {resume.experience.map((item, index) => <div key={index} className="rounded-xl border border-stone-100 bg-paper p-3.5">
+                    <div className="mb-3 flex items-center justify-between"><span className="text-xs font-bold">Experience {index + 1}</span><button onClick={() => setResume({ ...resume, experience: resume.experience.filter((_, i) => i !== index) })} aria-label="Remove experience"><X size={15} /></button></div>
+                    <div className="grid grid-cols-2 gap-3">
+                      <Field label="Role" value={item.role} onChange={(v) => updateExperience(index, { role: v })} placeholder="Frontend Engineer" />
+                      <Field label="Company" value={item.company} onChange={(v) => updateExperience(index, { company: v })} placeholder="Company name" />
+                      <Field label="Start date" value={item.startDate} onChange={(v) => updateExperience(index, { startDate: v })} placeholder="Jan 2022" />
+                      <Field label="End date" value={item.endDate} onChange={(v) => updateExperience(index, { endDate: v })} placeholder="Present" />
+                      <Field label="Location" value={item.location} onChange={(v) => updateExperience(index, { location: v })} placeholder="Austin, TX" />
+                      <Field label="Employment type" value={item.employmentType} onChange={(v) => updateExperience(index, { employmentType: v })} placeholder="Full-time, contract…" />
+                    </div>
+                    <label className="mt-3 block text-xs font-semibold">Impact bullets <span className="font-normal text-muted">(one per line)</span>
+                      <textarea value={item.bullets.join("\n")} onChange={(event) => updateExperience(index, { bullets: event.target.value.split("\n") })} placeholder="Built reusable React components used across 4 product teams" className="mt-1.5 h-24 w-full rounded-xl border border-stone-200 bg-white p-3 text-sm font-normal outline-none focus:border-green" />
+                    </label>
+                    <label className="mt-3 block text-xs font-semibold">Technologies <input value={item.technologies.join(", ")} onChange={(event) => updateExperience(index, { technologies: event.target.value.split(",").map((value) => value.trim()).filter(Boolean) })} className="mt-1.5 w-full rounded-xl border border-stone-200 bg-white px-3 py-2.5 text-sm font-normal outline-none focus:border-green" /></label>
+                  </div>)}
+                  <button onClick={() => setResume({ ...resume, experience: [...resume.experience, { company: "", role: "", location: "", employmentType: "", startDate: "", endDate: "", bullets: [""], responsibilities: [], achievements: [], technologies: [] }] })} className="w-full rounded-xl border border-dashed border-stone-300 py-2.5 text-xs font-semibold text-green hover:border-green">+ Add experience</button>
+                </div>
+                <section className="grid grid-cols-2 gap-3">
+                  {(Object.keys(resume.skills) as (keyof Resume["skills"])[]).map((category) => <label key={category} className="block text-xs font-semibold capitalize">{category.replace(/([A-Z])/g, " $1")}
+                    <input value={resume.skills[category].join(", ")} onChange={(event) => setResume({
+                      ...resume,
+                      skills: { ...resume.skills, [category]: event.target.value.split(",").map((value) => value.trim()).filter(Boolean) }
+                    })} placeholder="Separate skills with commas" className="mt-1.5 w-full rounded-xl border border-stone-200 px-3 py-2.5 text-sm font-normal outline-none focus:border-green" />
+                  </label>)}
+                </section>
+                {resume.internships.map((item, index) => <section key={`internship-${index}`} className="rounded-xl border border-stone-100 bg-paper p-3.5">
+                  <p className="mb-3 text-xs font-bold">Internship {index + 1}</p>
+                  <div className="grid grid-cols-2 gap-3">
+                    <Field label="Position" value={item.position} onChange={(value) => setResume({ ...resume, internships: resume.internships.map((entry, i) => i === index ? { ...entry, position: value } : entry) })} />
+                    <Field label="Organization" value={item.organization} onChange={(value) => setResume({ ...resume, internships: resume.internships.map((entry, i) => i === index ? { ...entry, organization: value } : entry) })} />
+                    <Field label="Duration" value={item.duration} onChange={(value) => setResume({ ...resume, internships: resume.internships.map((entry, i) => i === index ? { ...entry, duration: value } : entry) })} />
+                    <button onClick={() => setResume({ ...resume, internships: resume.internships.filter((_, i) => i !== index) })} className="self-end pb-2.5 text-left text-xs text-rose-600">Remove internship</button>
+                  </div>
+                  <div className="mt-3 grid grid-cols-2 gap-3">
+                    <ListField label="Responsibilities" values={item.responsibilities} onChange={(values) => setResume({ ...resume, internships: resume.internships.map((entry, i) => i === index ? { ...entry, responsibilities: values } : entry) })} />
+                    <ListField label="Technologies" values={item.technologies} onChange={(values) => setResume({ ...resume, internships: resume.internships.map((entry, i) => i === index ? { ...entry, technologies: values } : entry) })} />
+                  </div>
+                </section>)}
+                <button onClick={() => setResume({ ...resume, internships: [...resume.internships, { organization: "", position: "", location: "", duration: "", responsibilities: [], technologies: [], outcomes: [] }] })} className="w-full rounded-xl border border-dashed border-stone-300 py-2.5 text-xs font-semibold text-green">+ Add internship</button>
+                <section className="space-y-3">
+                  <p className="text-xs font-bold">Education</p>
+                  {resume.education.map((item, index) => <div key={index} className="grid grid-cols-2 gap-3">
+                    <Field label="Institution" value={item.institution} onChange={(v) => setResume({ ...resume, education: resume.education.map((entry, i) => i === index ? { ...entry, institution: v } : entry) })} placeholder="University" />
+                    <Field label="Degree / field" value={`${item.degree}${item.field ? `, ${item.field}` : ""}`} onChange={(v) => { const [degree, ...field] = v.split(","); setResume({ ...resume, education: resume.education.map((entry, i) => i === index ? { ...entry, degree: degree.trim(), field: field.join(",").trim() } : entry) }); }} placeholder="B.S., Computer Science" />
+                    <Field label="Year" value={item.year} onChange={(v) => setResume({ ...resume, education: resume.education.map((entry, i) => i === index ? { ...entry, year: v } : entry) })} placeholder="2022" />
+                    <Field label="GPA / percentage" value={item.gpa || item.percentage} onChange={(v) => setResume({ ...resume, education: resume.education.map((entry, i) => i === index ? { ...entry, gpa: v, percentage: v.includes("%") ? v : entry.percentage } : entry) })} placeholder="3.8 / 4.0 or 87%" />
+                    <ListField label="Coursework" values={item.coursework} onChange={(values) => setResume({ ...resume, education: resume.education.map((entry, i) => i === index ? { ...entry, coursework: values } : entry) })} />
+                    <ListField label="Academic achievements" values={item.academicAchievements} onChange={(values) => setResume({ ...resume, education: resume.education.map((entry, i) => i === index ? { ...entry, academicAchievements: values } : entry) })} />
+                    <button onClick={() => setResume({ ...resume, education: resume.education.filter((_, i) => i !== index) })} className="self-end pb-2.5 text-left text-xs text-rose-600">Remove education</button>
+                  </div>)}
+                  <button onClick={() => setResume({ ...resume, education: [...resume.education, { institution: "", degree: "", field: "", location: "", year: "", startYear: "", gpa: "", percentage: "", coursework: [], academicAchievements: [] }] })} className="text-xs font-semibold text-green">+ Add education</button>
+                </section>
+                <section className="space-y-3">
+                  <p className="text-xs font-bold">Projects</p>
+                  {resume.projects.map((item, index) => <div key={index} className="grid grid-cols-2 gap-3">
+                    <Field label="Project" value={item.name} onChange={(v) => setResume({ ...resume, projects: resume.projects.map((entry, i) => i === index ? { ...entry, name: v } : entry) })} placeholder="Project name" />
+                    <Field label="Technologies" value={item.tech} onChange={(v) => setResume({ ...resume, projects: resume.projects.map((entry, i) => i === index ? { ...entry, tech: v } : entry) })} placeholder="React, Node.js" />
+                    <Field label="Description" value={item.description} onChange={(v) => setResume({ ...resume, projects: resume.projects.map((entry, i) => i === index ? { ...entry, description: v } : entry) })} placeholder="What you built and why" />
+                    <Field label="Project link" value={item.link} onChange={(v) => setResume({ ...resume, projects: resume.projects.map((entry, i) => i === index ? { ...entry, link: v, githubLink: /github\.com/i.test(v) ? v : entry.githubLink, demoLink: /github\.com/i.test(v) ? entry.demoLink : v } : entry) })} placeholder="https://…" />
+                    <button onClick={() => setResume({ ...resume, projects: resume.projects.filter((_, i) => i !== index) })} className="self-end pb-2.5 text-left text-xs text-rose-600">Remove project</button>
+                  </div>)}
+                  <button onClick={() => setResume({ ...resume, projects: [...resume.projects, { name: "", tech: "", description: "", link: "", githubLink: "", demoLink: "", duration: "", responsibilities: [], achievements: [] }] })} className="text-xs font-semibold text-green">+ Add project</button>
+                </section>
+                <section className="space-y-3">
+                  <p className="text-xs font-bold">Certifications</p>
+                  {resume.certifications.map((item, index) => <div key={index} className="grid grid-cols-2 gap-3">
+                    <Field label="Certification" value={item.name} onChange={(v) => setResume({ ...resume, certifications: resume.certifications.map((entry, i) => i === index ? { ...entry, name: v } : entry) })} placeholder="Certification name" />
+                    <Field label="Issuer / year" value={`${item.issuer}${item.year ? `, ${item.year}` : ""}`} onChange={(v) => { const [issuer, ...year] = v.split(","); setResume({ ...resume, certifications: resume.certifications.map((entry, i) => i === index ? { ...entry, issuer: issuer.trim(), year: year.join(",").trim() } : entry) }); }} placeholder="Issuer, 2024" />
+                    <Field label="Credential URL" value={item.credentialUrl} onChange={(v) => setResume({ ...resume, certifications: resume.certifications.map((entry, i) => i === index ? { ...entry, credentialUrl: v } : entry) })} placeholder="https://…" />
+                    <button onClick={() => setResume({ ...resume, certifications: resume.certifications.filter((_, i) => i !== index) })} className="text-left text-xs text-rose-600">Remove certification</button>
+                  </div>)}
+                  <button onClick={() => setResume({ ...resume, certifications: [...resume.certifications, { name: "", issuer: "", year: "", date: "", credentialUrl: "" }] })} className="text-xs font-semibold text-green">+ Add certification</button>
+                </section>
+                <section className="space-y-3">
+                  <p className="text-xs font-bold">Other resume sections</p>
+                  <ListField label="Achievements" values={resume.achievements} onChange={(values) => setResume({ ...resume, achievements: values })} />
+                  <ListField label="Awards" values={resume.awards} onChange={(values) => setResume({ ...resume, awards: values })} />
+                  <ListField label="Publications" values={resume.publications} onChange={(values) => setResume({ ...resume, publications: values })} />
+                  <ListField label="Languages" values={resume.languages} onChange={(values) => setResume({ ...resume, languages: values })} />
+                  <ListField label="Volunteer experience" values={resume.volunteerExperience} onChange={(values) => setResume({ ...resume, volunteerExperience: values })} />
+                  <ListField label="Leadership and activities" values={resume.leadership} onChange={(values) => setResume({ ...resume, leadership: values })} />
+                  <ListField label="Additional information" values={resume.additionalInformation} onChange={(values) => setResume({ ...resume, additionalInformation: values })} />
+                  {resume.customSections.map((section, index) => <div key={`${section.heading}-${index}`} className="grid grid-cols-2 gap-3">
+                    <Field label="Custom section heading" value={section.heading} onChange={(value) => setResume({ ...resume, customSections: resume.customSections.map((entry, i) => i === index ? { ...entry, heading: value } : entry) })} />
+                    <ListField label="Custom section content" values={section.content} onChange={(values) => setResume({ ...resume, customSections: resume.customSections.map((entry, i) => i === index ? { ...entry, content: values } : entry) })} />
+                  </div>)}
+                </section>
+              </div>}
+            </section>
+            {notice && <div role="status" className="rounded-xl border border-amber-200 bg-amber-50 px-4 py-3 text-xs leading-5 text-amber-900">{notice}</div>}
+          </div>
+
+          <div className="min-w-0">
+            <div className="mb-3 flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-stone-200 bg-white px-4 py-3 shadow-sm">
+              <div className="flex items-center gap-2"><span className="grid h-8 w-8 place-items-center rounded-lg bg-[#eff6ed] text-green"><Gauge size={17} /></span><div><p className="text-xs font-bold">Live ATS check</p><p className="text-[10px] text-muted">Updates as you edit</p></div></div>
+              <div className="flex items-center gap-2">
+                <label className="sr-only" htmlFor="template">Resume template</label><select id="template" value={template} onChange={(event) => setTemplate(event.target.value)} className="rounded-lg border border-stone-200 bg-white px-2.5 py-2 text-xs">
+                  {presets.map((preset) => <option key={preset.id} value={preset.id}>{preset.name}</option>)}
+                </select>
+                <label className="sr-only" htmlFor="paper">Paper size</label><select id="paper" value={paperSize} onChange={(event) => setPaperSize(event.target.value as "A4" | "Letter")} className="rounded-lg border border-stone-200 bg-white px-2.5 py-2 text-xs">
+                  <option value="Letter">Letter</option><option value="A4">A4</option>
+                </select>
+              </div>
+            </div>
+            <div className="grid grid-cols-1 gap-4 2xl:grid-cols-[minmax(0,1fr)_230px]">
+              <div className="min-w-0 overflow-auto rounded-2xl border border-stone-200 bg-[#e9ece8] p-4 sm:p-6">
+                <div className="mb-3 flex items-center justify-between text-[10px] font-semibold uppercase tracking-wider text-muted"><span>Live preview · {paperSize}</span><span className="flex items-center gap-1"><span className="h-1.5 w-1.5 rounded-full bg-green" /> Preview updates as you edit</span></div>
+                <div className={paperSize === "A4" ? "mx-auto max-w-[690px]" : "mx-auto max-w-[760px]"}><ResumePreview resume={resume} template={template} /></div>
+              </div>
+              <aside className="space-y-4">
+                <section className="rounded-2xl border border-stone-200 bg-white p-4 shadow-card">
+                  <div className="flex items-start justify-between"><div><p className="text-xs font-bold">ATS readiness</p><p className="mt-1 text-[10px] text-muted">A helpful guide, not a guarantee</p></div><CircleHelp size={15} className="text-muted" /></div>
+                  <div className="my-4 flex items-center gap-3">
+                    <div className={`text-4xl font-bold tracking-tight ${percentColor}`}>{ats.score}<span className="text-base">%</span></div>
+                    <div className="h-2 flex-1 overflow-hidden rounded-full bg-stone-100"><div className={`h-full rounded-full ${ats.score >= 80 ? "bg-green" : ats.score >= 60 ? "bg-amber-400" : "bg-rose-400"}`} style={{ width: `${ats.score}%` }} /></div>
+                  </div>
+                  <div className="space-y-2.5">{ats.categories.map((category) => <div key={category.name}>
+                    <div className="flex justify-between text-[10px]"><span className="text-muted">{category.name}</span><span className="font-bold">{category.score}<span className="font-normal text-muted">/{category.max}</span></span></div>
+                    <div className="mt-1 h-1 overflow-hidden rounded-full bg-stone-100"><div className="h-full rounded-full bg-green/70" style={{ width: `${category.score / category.max * 100}%` }} /></div>
+                  </div>)}</div>
+                  {ats.issues.length > 0 && <div className="mt-4 border-t border-stone-100 pt-3"><p className="mb-2 text-[10px] font-bold">A few things to strengthen</p><ul className="space-y-2">{ats.issues.slice(0, 4).map((issue) => <li key={issue} className="flex gap-1.5 text-[10px] leading-4 text-muted"><span className="mt-0.5 text-amber-600">•</span>{issue}</li>)}</ul></div>}
+                </section>
+                <section className="rounded-2xl border border-stone-200 bg-white p-4 shadow-card">
+                  <div className="flex items-center justify-between"><p className="text-xs font-bold">JD keywords</p><span className="rounded-full bg-paper px-2 py-1 text-[9px] text-muted">{ats.matchedKeywords.length} matched</span></div>
+                  {frequency.length ? <div className="mt-3 space-y-2">{frequency.slice(0, 9).map((item) => {
+                    const match = skillMatches.find((entry) => hasEquivalentSkill(entry.keyword, item.keyword) || hasEquivalentSkill(item.keyword, entry.keyword));
+                    const atsMatch = ats.matchedKeywords.some((word) => hasEquivalentSkill(word, item.keyword));
+                    const label = match ? skillStatusLabels[match.status] : atsMatch ? "Matched" : "Keyword";
+                    const style = match ? skillStatusStyles[match.status] : atsMatch ? "bg-[#edf7ef] text-green" : "bg-stone-100 text-muted";
+                    return <div key={item.keyword} className="flex items-center justify-between gap-2 text-[10px]"><span className="truncate">{item.keyword}</span><span className={`shrink-0 rounded px-1.5 py-0.5 ${style}`}>{label}</span></div>;
+                  })}</div> : <p className="mt-3 text-[10px] leading-4 text-muted">Paste a job description to see relevant terms here.</p>}
+                  {ats.missingKeywords.length > 0 && <button onClick={tailorResume} disabled={!jobDescription.trim() || busy === "tailor"} className="mt-4 flex w-full items-center justify-center rounded-xl bg-ink px-3 py-2.5 text-[11px] font-semibold text-white hover:bg-green disabled:cursor-not-allowed disabled:opacity-50">
+                    {busy === "tailor" ? <LoaderCircle className="mr-1.5 animate-spin" size={13} /> : <Sparkles className="mr-1.5" size={13} />} AI tailor resume
+                  </button>}
+                </section>
+                {questionMatches.length > 0 && <section className="rounded-2xl border border-stone-200 bg-white p-4 shadow-card">
+                  <div className="flex items-center justify-between gap-2">
+                    <p className="text-xs font-bold">Select skills to add</p>
+                    <button type="button" onClick={toggleAllUnverifiedSkills} className="text-[10px] font-semibold text-green hover:underline">
+                      {questionMatches.every((match) => selectedSkills[match.keyword]) ? "Clear selection" : "Select all"}
+                    </button>
+                  </div>
+                  <p className="mt-1 text-[10px] leading-4 text-muted">
+                    All JD skills that still need confirmation are listed. Select only skills you genuinely have, then add a real example for each before adding them to your resume.
+                  </p>
+                  <div className="mt-3 space-y-4">
+                    {questionMatches.map((question) => {
+                      const requirement = requirements.find((item) => item.keyword === question.keyword);
+                      const importance = requirement?.importance ?? "high";
+                      const requirementType = requirement?.requirementType ?? "mandatory";
+                      const isSelected = selectedSkills[question.keyword] ?? false;
+                      return <div key={question.keyword} className="border-t border-stone-100 pt-3 first:border-0 first:pt-0">
+                        <div className="flex items-start justify-between gap-2">
+                          <label className="flex items-start gap-2 text-[11px] font-semibold">
+                            <input type="checkbox" checked={isSelected}
+                              onChange={(event) => setSelectedSkills((current) => ({ ...current, [question.keyword]: event.target.checked }))}
+                              className="mt-0.5 accent-[#28734f]" />
+                            <span>{question.keyword}<span className="ml-1 font-normal text-muted">({skillStatusLabels[question.status]})</span></span>
+                          </label>
+                          <span className="flex shrink-0 gap-1">
+                            <span className={`rounded px-1.5 py-0.5 text-[9px] ${importance === "critical" ? "bg-rose-100 text-rose-800" : importance === "high" ? "bg-amber-100 text-amber-800" : importance === "medium" ? "bg-blue-50 text-blue-700" : "bg-stone-100 text-muted"}`}>{importance}</span>
+                            <span className={`rounded px-1.5 py-0.5 text-[9px] ${requirementType === "mandatory" ? "bg-blue-50 text-blue-700" : requirementType === "preferred" ? "bg-violet-50 text-violet-700" : "bg-stone-100 text-muted"}`}>{requirementType}</span>
+                          </span>
+                        </div>
+                        {question.evidence && <p className="mt-1 pl-5 text-[10px] leading-4 text-muted">{question.evidence}</p>}
+                        {isSelected && <textarea value={skillEvidence[question.keyword] ?? ""} onChange={(event) => updateSkillEvidence(question.keyword, event.target.value)}
+                          aria-label={`Example experience for ${question.keyword}`}
+                          placeholder={`Where did you use ${question.keyword}, and what did you do?`}
+                          className="mt-2 min-h-16 w-full rounded-lg border border-stone-200 px-2.5 py-2 text-[10px] outline-none focus:border-green" />}
+                      </div>;
+                    })}
+                  </div>
+                  <button onClick={applySelectedSkills} disabled={!questionMatches.some((match) => selectedSkills[match.keyword])}
+                    className="mt-4 w-full rounded-lg bg-green px-3 py-2.5 text-[11px] font-semibold text-white hover:bg-[#1d6549] disabled:cursor-not-allowed disabled:opacity-50">
+                    Add selected skills to resume
+                  </button>
+                </section>}
+              </aside>
+            </div>
+          </div>
+        </section>
+        {modal && <div className="fixed inset-0 z-50 grid place-items-center bg-ink/40 p-4" role="presentation" onMouseDown={(event) => { if (event.target === event.currentTarget) setModal(false); }}>
+          <section role="dialog" aria-modal="true" aria-labelledby="export-heading" className="w-full max-w-md rounded-2xl bg-white p-6 shadow-2xl">
+            <div className="flex items-start justify-between"><div><h2 id="export-heading" className="text-lg font-bold">Ready to take it with you?</h2><p className="mt-1 text-sm text-muted">Choose an editable Word file or print-ready PDF.</p></div><button aria-label="Close export dialog" onClick={() => setModal(false)}><X size={18} /></button></div>
+            <div className="mt-5 grid gap-3">
+              <button onClick={printResume} className="flex items-center justify-between rounded-xl border border-stone-200 p-4 text-left hover:border-green hover:bg-[#f8faf6]"><span><span className="block text-sm font-bold">PDF</span><span className="mt-1 block text-xs text-muted">Text-selectable · Save as PDF in print dialog</span></span><ArrowRight size={17} /></button>
+              <button onClick={downloadDocx} disabled={busy === "export"} className="flex items-center justify-between rounded-xl border border-stone-200 p-4 text-left hover:border-green hover:bg-[#f8faf6] disabled:opacity-50"><span><span className="block text-sm font-bold">Word (.docx)</span><span className="mt-1 block text-xs text-muted">Editable document · ATS-friendly layout</span></span>{busy === "export" ? <LoaderCircle className="animate-spin" size={17} /> : <ArrowRight size={17} />}</button>
+            </div>
+            <p className="mt-4 text-[10px] leading-4 text-muted">Always review your resume for accuracy. ATS scores are estimates and vary between employers.</p>
+          </section>
+        </div>}
+      </div>
+      <div className="print-only hidden"><ResumePreview resume={resume} template="classic" /></div>
+    </main>
+  );
+}

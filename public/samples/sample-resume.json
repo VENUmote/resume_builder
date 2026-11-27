@@ -1,0 +1,45 @@
+{
+  "personal": {
+    "name": "Jordan Lee",
+    "email": "jordan.lee@example.com",
+    "phone": "+1 555 010 1234",
+    "linkedin": "linkedin.com/in/jordanlee",
+    "github": "github.com/jordanlee",
+    "location": "Austin, TX",
+    "portfolio": "jordanlee.dev"
+  },
+  "summary": "Frontend engineer with 4 years of experience building accessible, responsive web applications. Focused on React, TypeScript, and thoughtful collaboration across product and design teams.",
+  "experience": [
+    {
+      "company": "Brightside Software",
+      "role": "Frontend Engineer",
+      "location": "Austin, TX",
+      "startDate": "Jan 2022",
+      "endDate": "Present",
+      "bullets": [
+        "Built reusable React and TypeScript components adopted by four product teams.",
+        "Improved page load performance by 28% by reducing bundle size and optimizing Core Web Vitals.",
+        "Partnered with design and backend teams to ship accessible features and expand automated test coverage."
+      ]
+    }
+  ],
+  "education": [
+    {
+      "institution": "University of Texas at Austin",
+      "degree": "Bachelor of Science",
+      "field": "Computer Science",
+      "year": "2021",
+      "gpa": ""
+    }
+  ],
+  "skills": {
+    "technical": ["React", "TypeScript", "JavaScript", "HTML", "CSS", "REST APIs", "Accessibility"],
+    "soft": ["Communication", "Collaboration"],
+    "tools": ["Git", "Jest", "Playwright", "CI/CD"]
+  },
+  "projects": [],
+  "certifications": [],
+  "atsScore": 0,
+  "matchedKeywords": [],
+  "missingKeywords": []
+}

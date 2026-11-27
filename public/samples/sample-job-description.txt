@@ -1,0 +1,17 @@
+Frontend Engineer
+Company: Northstar Labs
+
+We are looking for a frontend engineer with 3+ years of experience to build accessible, performant web applications with React, TypeScript, Next.js, and modern CSS. You will collaborate with product, design, and backend teams in an agile environment.
+
+Responsibilities:
+- Build responsive user interfaces and reusable component systems.
+- Improve web performance, accessibility, and Core Web Vitals.
+- Write maintainable code and automated tests with Jest and Playwright.
+- Contribute to code reviews and mentor teammates.
+
+Requirements:
+- Strong JavaScript, React, TypeScript, HTML, and CSS skills.
+- Experience with REST APIs, Git, CI/CD, and cloud platforms.
+- Familiarity with design systems and accessibility (WCAG).
+- Clear communication and problem-solving skills.
+- Bachelor's degree in Computer Science or equivalent experience.

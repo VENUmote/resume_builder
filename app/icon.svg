@@ -1,0 +1,13 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 96 76">
+  <defs>
+    <linearGradient id="narsawa" x1="8" y1="68" x2="88" y2="10" gradientUnits="userSpaceOnUse">
+      <stop stop-color="#3B82F6"/>
+      <stop offset=".48" stop-color="#22D3EE"/>
+      <stop offset="1" stop-color="#A855F7"/>
+    </linearGradient>
+  </defs>
+  <path d="M20 58V18l56 40V18" fill="none" stroke="url(#narsawa)" stroke-width="8" stroke-linecap="round" stroke-linejoin="round"/>
+  <path d="M30 58V29l37 27V18" fill="none" stroke="url(#narsawa)" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"/>
+  <path d="m35 33 27 19" fill="none" stroke="#E0F2FE" stroke-width="2" stroke-linecap="round"/>
+  <circle cx="78" cy="15" r="3" fill="#67E8F9"/>
+</svg>

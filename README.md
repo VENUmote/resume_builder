@@ -1,0 +1,63 @@
+# NARSAWA
+
+A Next.js 15 App Router resume builder with a premium dark NARSAWA brand experience, live ATS feedback, full-text JD requirement analysis, verified skill integration, optional OpenAI rewriting, resume/JD document import, text-based PDF printing, editable DOCX export, and a PostgreSQL Prisma schema. Next.js 15 is used instead of the requested Next.js 14 because the latter is flagged by the current dependency audit as vulnerable and unsupported.
+
+> **Important:** ATS scores are estimates, not guarantees. Different employer systems use different parsing and ranking rules. This app does not connect to Jobscan, Resume Worded, or TopResume. Always verify that every claim in an AI-assisted resume is accurate.
+
+## Requirements
+
+- Node.js 20+
+- npm
+- PostgreSQL (required for account authentication and saved resumes)
+- An OpenAI API key (optional; required for AI tailoring)
+- A Resend API key and verified sender address (optional; required for email magic links)
+
+## Local setup
+
+1. Install packages: `npm install`.
+2. Copy `.env.example` to `.env.local`.
+3. Configure `.env.local`: `DATABASE_URL` is needed for account storage, `OPENAI_API_KEY` enables optional AI tailoring/extraction, and `RESEND_API_KEY` plus `EMAIL_FROM` enable email sign-in. Google sign-in requires the Google OAuth variables. Without account storage, browser-local drafts and exports still work.
+4. Start the app: `npm run dev`
+5. Visit `http://localhost:3000`. Start a blank resume with **Create my resume**, or open the Alex Morgan demo from **Edit this sample**.
+
+The demo Job Description is available via **Use sample**. The matching sample data is in `public/samples/`.
+
+## Database seed
+
+Set `DATABASE_URL`, then run:
+
+```sh
+npx prisma generate
+npx prisma db push
+npx prisma db seed
+```
+
+The seed creates a demo user, resume, and JD. Signed-in users can save resumes and job descriptions to PostgreSQL; guest drafts are saved in browser local storage. Apply Prisma schema changes with `npx prisma db push` before using the database-backed features.
+
+## Checks
+
+```sh
+npm run typecheck
+npm test
+npm run build
+```
+
+## Current functionality
+
+- Paste or upload a PDF, DOCX, TXT, or image JD; enter role, company, location, and experience metadata; and save/load multiple job descriptions.
+- Analyze the entire JD using the built-in skill catalog, with optional source-grounded OpenAI extraction when `OPENAI_API_KEY` is configured. Requirements include category, exact wording/context, priority, and mandatory/preferred/optional type; education, certification, experience, and responsibility items remain separate from skill claims.
+- Compare requirements with verified skills, work and internship experience, education, projects, certifications, and other resume sections. Similar technologies remain related rather than being treated as equivalent.
+- Add already-supported skills to their appropriate resume skill group. For other skills, the candidate selects only genuine competencies and supplies a real example before adding them; unsupported skills are never added automatically.
+- Import PDF, DOCX, TXT, PNG, JPG, WEBP, and TIFF resumes; scanned PDFs and images use local English OCR. Uploads are limited to 10 MB, PDF text extraction to 100 pages, and scanned-PDF OCR to 12 pages.
+- Review extracted fields and original text before applying them to the editor. The original upload/text is retained as a Master Profile for signed-in users; corrections are versioned, and guest data remains browser-local.
+- Optional AI extraction is source-grounded and validated; if it fails, deterministic extraction remains available. Imported details may be incomplete and must be reviewed.
+- Edit contact details, summary, work history, education, skills, projects, internships, certifications, and additional sections in the guided editor.
+- Live ATS heuristic with weighted keyword, layout, sections, contact, readability, and length categories.
+- Five ATS-safe visual presets, plus Letter/A4 preview settings.
+- Optional GPT-4o-mini tailoring (never treat generated metrics or claims as verified).
+- Google OAuth and email magic-link authentication (email delivery through Resend).
+- Download an editable `.docx`; create a text-selectable PDF using the browser's **Print → Save as PDF** dialog.
+
+## Deployment
+
+Deploy using the Vercel Next.js preset after setting `OPENAI_API_KEY` and, if enabling database features, `DATABASE_URL` in the project environment. A Vercel preview cannot be created from this workspace without access to the user's Vercel project/account.
