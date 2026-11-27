@@ -15,8 +15,8 @@ A Next.js 15 App Router resume builder with a premium dark NARSAWA brand experie
 ## Local setup
 
 1. Install packages: `npm install`.
-2. Copy `.env.example` to `.env.local`.
-3. Configure `.env.local`: `DATABASE_URL` is needed for account storage, `OPENAI_API_KEY` enables optional AI tailoring/extraction, and `RESEND_API_KEY` plus `EMAIL_FROM` enable email sign-in. Google sign-in requires the Google OAuth variables. Without account storage, browser-local drafts and exports still work.
+2. Copy `.env.example` to `.env.local` for Next.js runtime settings.
+3. Configure `.env.local`: `DATABASE_URL` is needed for account storage, `OPENAI_API_KEY` enables optional AI tailoring/extraction, and `RESEND_API_KEY` plus `EMAIL_FROM` enable email sign-in. Google sign-in requires the Google OAuth variables. Without account storage, browser-local drafts and exports still work. Prisma CLI commands read `DATABASE_URL` from `.env` or the process environment; keep a local `.env` with the same database URL when using Prisma commands.
 4. Start the app: `npm run dev`
 5. Visit `http://localhost:3000`. Start a blank resume with **Create my resume**, or open the Alex Morgan demo from **Edit this sample**.
 
@@ -60,4 +60,8 @@ npm run build
 
 ## Deployment
 
-Deploy using the Vercel Next.js preset after setting `OPENAI_API_KEY` and, if enabling database features, `DATABASE_URL` in the project environment. A Vercel preview cannot be created from this workspace without access to the user's Vercel project/account.
+- Production: https://narsawa-ai-resume-builder.vercel.app
+- Source: https://github.com/VENUmote/resume_builder
+- The Vercel project is connected to the `main` branch and uses Prisma Postgres. The current Prisma schema has been applied to the production database with `npx prisma db push`.
+- Configure `OPENAI_API_KEY` to enable optional AI features. Google OAuth and email magic-link sign-in also require the corresponding Google or Resend credentials; guest editing and browser-local drafts work without them.
+- For local database changes, update the Prisma schema and run `npx prisma db push` against the intended database. Never commit `.env`, `.env.local`, or provider credentials.
