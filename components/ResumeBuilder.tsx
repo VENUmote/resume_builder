@@ -13,6 +13,7 @@ import {
   getResumeTemplate,
   getTemplateRecommendationReason,
   getTemplateRecommendationScore,
+  isResumeTemplateId,
   matchesTemplateFilter,
   resumeTemplates,
   templateFilters,
@@ -118,6 +119,39 @@ type AccountJobDescription = {
   content: string;
   createdAt: string;
 };
+type GeneratedVariant = {
+  templateId: string;
+  name: string;
+  category: string;
+  careerLevel: string;
+  compatibility: string;
+  recommendationReason: string;
+  atsScore: number;
+  matchedKeywords: string[];
+  missingKeywords: string[];
+  savedResumeId?: string;
+  resume?: Resume;
+};
+function isGeneratedVariant(value: unknown): value is GeneratedVariant {
+  if (typeof value !== "object" || value === null) return false;
+  const variant = value as Record<string, unknown>;
+  return isResumeTemplateId(variant.templateId)
+    && typeof variant.name === "string"
+    && typeof variant.category === "string"
+    && typeof variant.careerLevel === "string"
+    && typeof variant.compatibility === "string"
+    && typeof variant.recommendationReason === "string"
+    && typeof variant.atsScore === "number"
+    && Number.isInteger(variant.atsScore)
+    && variant.atsScore >= 0
+    && variant.atsScore <= 100
+    && Array.isArray(variant.matchedKeywords)
+    && variant.matchedKeywords.every((keyword) => typeof keyword === "string")
+    && Array.isArray(variant.missingKeywords)
+    && variant.missingKeywords.every((keyword) => typeof keyword === "string")
+    && (variant.savedResumeId === undefined || typeof variant.savedResumeId === "string")
+    && (variant.resume === undefined || ResumeSchema.safeParse(variant.resume).success);
+}
 function isAccountJobDescription(value: unknown): value is AccountJobDescription {
   return typeof value === "object" && value !== null
     && "id" in value && typeof value.id === "string"
@@ -160,11 +194,12 @@ function ListField({ label, values, onChange, placeholder = "" }: {
   </label>;
 }
 
-export default function Home({ initialResume, initialJobDescription, resumeId, initialTemplate }: {
+export default function Home({ initialResume, initialJobDescription, resumeId, initialTemplate, initialVariantGroupId }: {
   initialResume?: Resume;
   initialJobDescription?: string;
   resumeId?: string;
   initialTemplate?: string;
+  initialVariantGroupId?: string;
 }) {
   const [resume, setResume] = useState<Resume>(initialResume ?? emptyResume);
   const [jobDescription, setJobDescription] = useState("");
@@ -174,6 +209,9 @@ export default function Home({ initialResume, initialJobDescription, resumeId, i
   const [experienceRequirements, setExperienceRequirements] = useState("");
   const [savedJobDescriptions, setSavedJobDescriptions] = useState<SavedJobDescription[]>([]);
   const [analysis, setAnalysis] = useState<Analysis | null>(null);
+  const [generatedVariants, setGeneratedVariants] = useState<GeneratedVariant[]>([]);
+  const [activeVariantId, setActiveVariantId] = useState("");
+  const [sourceAtsScore, setSourceAtsScore] = useState<number | null>(null);
   const [template, setTemplate] = useState(() => getResumeTemplate(initialTemplate).id);
   const [showTemplateGallery, setShowTemplateGallery] = useState(false);
   const [templateQuery, setTemplateQuery] = useState("");
@@ -212,12 +250,88 @@ export default function Home({ initialResume, initialJobDescription, resumeId, i
       if (savedResume) setResume(JSON.parse(savedResume));
       if (savedJD) setJobDescription(savedJD);
       if (savedTemplate) setTemplate(getResumeTemplate(savedTemplate).id);
+      const savedVariants = localStorage.getItem("forma-resume-variants");
+      if (savedVariants) {
+        const draft: unknown = JSON.parse(savedVariants);
+        if (typeof draft === "object" && draft !== null) {
+          const record = draft as Record<string, unknown>;
+          const parsedResume = ResumeSchema.safeParse(record.resume);
+          const variants = Array.isArray(record.variants) ? record.variants.filter(isGeneratedVariant) : [];
+          if (parsedResume.success && variants.length >= 3 && variants.length <= 5) {
+            setResume(parsedResume.data);
+            setGeneratedVariants(variants);
+            setActiveVariantId(typeof record.activeTemplateId === "string" ? record.activeTemplateId : variants[0].templateId);
+            setJobDescription(typeof record.jobDescription === "string" ? record.jobDescription : savedJD ?? "");
+            setTemplate(getResumeTemplate(typeof record.activeTemplateId === "string" ? record.activeTemplateId : savedTemplate).id);
+            if (typeof record.jobTitle === "string") setJobTitle(record.jobTitle);
+            if (typeof record.company === "string") setCompany(record.company);
+            if (typeof record.jobLocation === "string") setJobLocation(record.jobLocation);
+            if (typeof record.sourceAtsScore === "number") setSourceAtsScore(record.sourceAtsScore);
+          }
+        }
+      }
     } catch { setNotice("Saved draft could not be loaded."); }
   }, [initialJobDescription, initialResume, initialTemplate, resumeId]);
+
+  useEffect(() => {
+    if (!initialVariantGroupId) return;
+    const groupId = initialVariantGroupId;
+    let active = true;
+    async function loadVariants() {
+      try {
+        const response = await fetch(`/api/resumes?groupId=${encodeURIComponent(groupId)}`);
+        if (!response.ok) throw new Error("Could not load this resume version history.");
+        const data = await response.json();
+        if (!Array.isArray(data.variants)) throw new Error("The saved version history has an invalid format.");
+        const variants: GeneratedVariant[] = data.variants.map((item: {
+          id: string;
+          title: string;
+          template: string;
+          atsScore: number;
+          data: Resume;
+        }) => {
+          const variantResume = ResumeSchema.parse(item.data);
+          const score = analyzeATS(variantResume, initialJobDescription ?? "");
+          const selectedTemplate = getResumeTemplate(item.template);
+          return {
+            templateId: selectedTemplate.id,
+            name: selectedTemplate.name,
+            category: selectedTemplate.category,
+            careerLevel: selectedTemplate.careerLevel,
+            compatibility: selectedTemplate.atsCompatibility,
+            recommendationReason: item.title,
+            atsScore: Number.isInteger(item.atsScore) ? item.atsScore : score.score,
+            matchedKeywords: score.matchedKeywords,
+            missingKeywords: score.missingKeywords,
+            savedResumeId: item.id,
+            resume: variantResume
+          };
+        });
+        if (active) {
+          setGeneratedVariants(variants);
+          const currentVersion = variants.find((variant) => variant.savedResumeId === resumeId);
+          if (currentVersion) setActiveVariantId(currentVersion.templateId);
+        }
+      } catch (error) {
+        console.error("Could not load saved resume versions", error);
+        if (active) setNotice(error instanceof Error ? error.message : "Could not load this resume version history.");
+      }
+    }
+    void loadVariants();
+    return () => { active = false; };
+  }, [initialJobDescription, initialVariantGroupId, resumeId]);
+
+  useEffect(() => {
+    if (!activeVariantId) return;
+    setGeneratedVariants((current) => current.map((variant) =>
+      variant.templateId === activeVariantId ? { ...variant, resume } : variant
+    ));
+  }, [activeVariantId, resume]);
 
   function chooseTemplate(templateId: string) {
     const selected = getResumeTemplate(templateId);
     setTemplate(selected.id);
+    setActiveVariantId(generatedVariants.some((variant) => variant.templateId === selected.id) ? selected.id : "");
     setSaved(false);
     try {
       localStorage.setItem("forma-template", selected.id);
@@ -227,6 +341,36 @@ export default function Home({ initialResume, initialJobDescription, resumeId, i
       setNotice("Template selected for this session, but could not be saved on this device.");
     }
     setShowTemplateGallery(false);
+  }
+
+  function persistVariantDraft(
+    variants: GeneratedVariant[],
+    draftResume: Resume,
+    draftJobDescription: string,
+    activeTemplateId: string,
+    originalScore: number | null
+  ) {
+    localStorage.setItem("forma-resume", JSON.stringify(draftResume));
+    localStorage.setItem("forma-jd", draftJobDescription);
+    localStorage.setItem("forma-template", activeTemplateId);
+    localStorage.setItem("forma-resume-variants", JSON.stringify({
+      resume: draftResume,
+      jobDescription: draftJobDescription,
+      jobTitle: analysis?.jobTitle || jobTitle,
+      company: analysis?.company || company,
+      jobLocation: analysis?.location || jobLocation,
+      activeTemplateId,
+      sourceAtsScore: originalScore,
+      variants
+    }));
+  }
+
+  function clearVariantDraft() {
+    try {
+      localStorage.removeItem("forma-resume-variants");
+    } catch (error) {
+      console.error("Could not clear the outdated local version draft", error);
+    }
   }
 
   useEffect(() => {
@@ -322,6 +466,7 @@ export default function Home({ initialResume, initialJobDescription, resumeId, i
     });
   }, [recommendationContext, templateFilter, templateQuery, templateSort]);
   const selectedTemplate = getResumeTemplate(template);
+  const signInCallbackUrl = savedId ? `/builder/${savedId}` : "/builder/new";
   const previewTemplate = previewTemplateId ? getResumeTemplate(previewTemplateId) : null;
   const hasResumeDetails = Boolean(
     resume.personal.name || resume.summary || resume.experience.length || resume.education.length ||
@@ -344,6 +489,10 @@ export default function Home({ initialResume, initialJobDescription, resumeId, i
       const data = await response.json();
       if (!response.ok) throw new Error(data.error);
       setAnalysis(data);
+      setGeneratedVariants([]);
+      setActiveVariantId("");
+      setSourceAtsScore(null);
+      clearVariantDraft();
       setSelectedSkills({});
       setSkillEvidence({});
       setSkillProjects({});
@@ -632,6 +781,11 @@ export default function Home({ initialResume, initialJobDescription, resumeId, i
         localStorage.setItem("forma-resume", JSON.stringify(confirmedResume));
         localStorage.setItem("forma-jd", jobDescription);
         localStorage.setItem("forma-template", template);
+        if (generatedVariants.length >= 3) {
+          persistVariantDraft(generatedVariants, resume, jobDescription, template, sourceAtsScore);
+        } else {
+          clearVariantDraft();
+        }
         setShowAccountSavePrompt(true);
       }
       setPendingImport(null);
@@ -647,16 +801,112 @@ export default function Home({ initialResume, initialJobDescription, resumeId, i
       setBusy("");
     }
   }
-  async function tailorResume() {
-    setBusy("tailor"); setNotice("");
+  async function generateResumeVariants() {
+    if (!analysis) {
+      setNotice("Analyze the job description before generating tailored versions.");
+      return;
+    }
+    if (reviewingImport) {
+      setNotice("Confirm the imported profile before generating tailored versions.");
+      return;
+    }
+    const originalAtsScore = analyzeATS(resume, jobDescription).score;
+    setBusy("variants"); setNotice("");
     try {
-      const response = await fetch("/api/resume/generate", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ resume, jobDescription }) });
+      const response = await fetch("/api/resume/variants", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ resume, jobDescription, jobTitle: analysis?.jobTitle || jobTitle, count: 4 })
+      });
       const data = await response.json();
       if (!response.ok) throw new Error(data.error);
       setResume(data.resume);
-      setNotice("Resume tailored. Review all AI suggestions for accuracy before exporting.");
-    } catch (error) { setNotice(error instanceof Error ? error.message : "Could not tailor this resume."); }
+      if (!Array.isArray(data.variants) || data.variants.length < 3) throw new Error("The generator did not return at least three resume versions.");
+      const variants: GeneratedVariant[] = data.variants.map((variant: {
+        templateId: string;
+        name: string;
+        category: string;
+        careerLevel: string;
+        compatibility: string;
+        recommendationReason: string;
+        ats: { score: number; matchedKeywords: string[]; missingKeywords: string[] };
+      }) => ({
+        templateId: variant.templateId,
+        name: variant.name,
+        category: variant.category,
+        careerLevel: variant.careerLevel,
+        compatibility: variant.compatibility,
+        recommendationReason: variant.recommendationReason,
+        atsScore: variant.ats.score,
+        matchedKeywords: variant.ats.matchedKeywords,
+        missingKeywords: variant.ats.missingKeywords
+      }));
+      setGeneratedVariants(variants);
+      setActiveVariantId(variants[0].templateId);
+      setTemplate(variants[0].templateId);
+      setSourceAtsScore(originalAtsScore);
+      setSavedId(undefined);
+      try {
+        persistVariantDraft(variants, data.resume, jobDescription, variants[0].templateId, originalAtsScore);
+        setNotice("Four role-matched versions are ready. Review the AI-tailored content for accuracy before saving or exporting.");
+      } catch (error) {
+        console.error("Could not save generated variants on this device", error);
+        setNotice("Versions were generated, but this browser could not save the local draft. Keep this page open or sign in before leaving.");
+      }
+    } catch (error) { setNotice(error instanceof Error ? error.message : "Could not generate tailored resume versions."); }
     finally { setBusy(""); }
+  }
+  async function saveAllVariants() {
+    if (generatedVariants.length < 3) return;
+    setBusy("save-variants");
+    setNotice("");
+    let localDraftSaved = true;
+    try {
+      try {
+        persistVariantDraft(generatedVariants, resume, jobDescription, template, sourceAtsScore);
+      } catch (error) {
+        localDraftSaved = false;
+        console.error("Could not preserve the local version draft before account save", error);
+      }
+      const response = await fetch("/api/resumes", {
+        method: "PUT",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          resume,
+          jobDescription,
+          jobTitle: analysis?.jobTitle || jobTitle,
+          company: analysis?.company || company,
+          location: analysis?.location || jobLocation,
+          variants: generatedVariants.map((variant) => ({ templateId: variant.templateId }))
+        })
+      });
+      const data = await response.json();
+      if (response.status === 401) {
+        setShowAccountSavePrompt(true);
+        setNotice(localDraftSaved
+          ? "Sign in to save all generated versions to your account."
+          : "Sign-in is required, and this browser could not preserve the local draft. Keep this page open while signing in.");
+        return;
+      }
+      if (!response.ok) throw new Error(data.error || "Could not save resume versions.");
+      const savedByTemplate = new Map<string, { id: string; atsScore: number }>(
+        data.variants.map((variant: { id: string; template: string; atsScore: number }) => [variant.template, variant])
+      );
+      setGeneratedVariants((current) => current.map((variant) => {
+        const savedVariant = savedByTemplate.get(variant.templateId);
+        return savedVariant
+          ? { ...variant, savedResumeId: savedVariant.id, atsScore: savedVariant.atsScore }
+          : variant;
+      }));
+      const activeSavedId = savedByTemplate.get(template)?.id;
+      if (activeSavedId) setSavedId(activeSavedId);
+      setShowAccountSavePrompt(false);
+      setNotice(`Saved all ${data.variants.length} tailored resume versions to your account.`);
+    } catch (error) {
+      setNotice(error instanceof Error ? error.message : "Could not save resume versions.");
+    } finally {
+      setBusy("");
+    }
   }
   async function saveResume() {
     try {
@@ -679,6 +929,11 @@ export default function Home({ initialResume, initialJobDescription, resumeId, i
       localStorage.setItem("forma-resume", JSON.stringify(resume));
       localStorage.setItem("forma-jd", jobDescription);
       localStorage.setItem("forma-template", template);
+      if (generatedVariants.length >= 3) {
+        persistVariantDraft(generatedVariants, resume, jobDescription, template, sourceAtsScore);
+      } else {
+        clearVariantDraft();
+      }
       const items = JSON.parse(localStorage.getItem("forma-history") ?? "[]") as { name: string; score: number; savedAt: string }[];
       const item = { name: resume.personal.name || "Untitled resume", score: ats.score, savedAt: new Date().toISOString() };
       localStorage.setItem("forma-history", JSON.stringify([item, ...items.filter((entry) => entry.name !== item.name)].slice(0, 5)));
@@ -851,7 +1106,7 @@ export default function Home({ initialResume, initialJobDescription, resumeId, i
                   </option>)}
                 </select>
               </label>}
-              <textarea value={jobDescription} onChange={(event) => { setJobDescription(event.target.value); setAnalysis(null); setSelectedSkills({}); setSkillEvidence({}); setAddedSkills({}); }} placeholder="Paste the complete job description here…" className="h-40 w-full resize-y rounded-xl border border-stone-200 bg-paper p-3 text-sm leading-6 outline-none focus:border-green focus:ring-2 focus:ring-green/10" />
+              <textarea value={jobDescription} onChange={(event) => { setJobDescription(event.target.value); setAnalysis(null); setGeneratedVariants([]); setActiveVariantId(""); setSourceAtsScore(null); clearVariantDraft(); setSelectedSkills({}); setSkillEvidence({}); setAddedSkills({}); }} placeholder="Paste the complete job description here…" className="h-40 w-full resize-y rounded-xl border border-stone-200 bg-paper p-3 text-sm leading-6 outline-none focus:border-green focus:ring-2 focus:ring-green/10" />
               <div className="mt-3 flex flex-wrap items-center justify-between gap-2">
                 <span className="text-[11px] text-muted">{jobDescription.trim().split(/\s+/).filter(Boolean).length} words</span>
                 <div className="flex flex-wrap gap-2">
@@ -862,6 +1117,10 @@ export default function Home({ initialResume, initialJobDescription, resumeId, i
                     setJobLocation("");
                     setExperienceRequirements("3+ years");
                     setAnalysis(null);
+                    setGeneratedVariants([]);
+                    setActiveVariantId("");
+                    setSourceAtsScore(null);
+                    clearVariantDraft();
                     setSelectedSkills({});
                     setSkillEvidence({});
                     setAddedSkills({});
@@ -929,6 +1188,16 @@ export default function Home({ initialResume, initialJobDescription, resumeId, i
                   </div> : <p className="mt-2 text-[10px] leading-4 text-muted">
                     No explicit requirements were identified. Review the complete description and add any additional requirements manually.
                   </p>}
+                </div>
+                <div className="mt-4 rounded-lg border border-green/20 bg-white p-3">
+                  <p className="text-[11px] font-bold">Build tailored resume versions</p>
+                  <p className="mt-1 text-[10px] leading-4 text-muted">Generate four role-matched ATS-safe layouts from the same candidate facts, then compare their calculated ATS results.</p>
+                  <button type="button" onClick={() => void generateResumeVariants()}
+                    disabled={busy === "variants" || !hasResumeDetails || reviewingImport}
+                    className="mt-3 flex w-full items-center justify-center rounded-lg bg-green px-3 py-2.5 text-[11px] font-semibold text-white hover:bg-[#1d6549] disabled:cursor-not-allowed disabled:opacity-50">
+                    {busy === "variants" ? <LoaderCircle className="mr-1.5 animate-spin" size={13} /> : <Sparkles className="mr-1.5" size={13} />}
+                    {busy === "variants" ? "Generating versions…" : "Generate 4 tailored versions"}
+                  </button>
                 </div>
               </div>}
             </section>
@@ -1101,10 +1370,61 @@ export default function Home({ initialResume, initialJobDescription, resumeId, i
             {notice && <div role="status" className="rounded-xl border border-amber-200 bg-amber-50 px-4 py-3 text-xs leading-5 text-amber-900">{notice}</div>}
             {showAccountSavePrompt && <div className="rounded-xl border border-blue-200 bg-blue-50 px-4 py-3 text-xs leading-5 text-blue-950">
               <p>Guest mode lets you upload and preview. Sign in to save your imported resume and selected template to your account.</p>
-              <Link href={`/signin?callbackUrl=${encodeURIComponent("/")}`} className="mt-2 inline-flex font-bold underline">Sign in to save resume and template</Link>
+              <Link href={`/signin?callbackUrl=${encodeURIComponent(signInCallbackUrl)}`} className="mt-2 inline-flex font-bold underline">Sign in to save resume and template</Link>
             </div>}
           </div>
 
+          {generatedVariants.length > 0 && <section className="xl:col-span-2 xl:order-first rounded-2xl border border-green/20 bg-white p-5 shadow-card" aria-labelledby="generated-versions-heading">
+            <div className="flex flex-wrap items-start justify-between gap-3">
+              <div>
+                <p className="text-xs font-bold uppercase tracking-wider text-green">Compare tailored options</p>
+                <h2 id="generated-versions-heading" className="mt-1 text-lg font-bold">Recommended resume versions</h2>
+                <p className="mt-1 max-w-3xl text-xs leading-5 text-muted">All options use the same tailored candidate content and verified qualifications. ATS scores come from the same explainable analysis; template visuals do not increase the score.</p>
+                {sourceAtsScore !== null && <p className="mt-2 text-xs font-semibold text-ink">Original ATS score: {sourceAtsScore} <span className="font-normal text-muted">→ Tailored score: {analyzeATS(resume, jobDescription).score}</span></p>}
+              </div>
+              <button type="button" onClick={() => void saveAllVariants()} disabled={busy === "save-variants"}
+                className="rounded-lg bg-ink px-3 py-2 text-xs font-semibold text-white hover:bg-green disabled:opacity-50">
+                {busy === "save-variants" ? "Saving versions…" : generatedVariants.every((variant) => variant.savedResumeId) ? "Save as new version group" : "Save all versions"}
+              </button>
+            </div>
+            <div className="mt-4 grid gap-3 md:grid-cols-2 2xl:grid-cols-4">
+              {generatedVariants.map((variant, index) => {
+                const itemResume = variant.resume ?? resume;
+                const itemATS = analyzeATS(itemResume, jobDescription);
+                const itemTemplate = getResumeTemplate(variant.templateId);
+                const selected = variant.templateId === activeVariantId;
+                return <article key={variant.templateId} className={`rounded-xl border p-3 ${selected ? "border-green ring-1 ring-green" : "border-stone-200"}`}>
+                  <TemplateThumbnail template={itemTemplate} />
+                  <div className="mt-3 flex items-start justify-between gap-2">
+                    <div><p className="text-xs font-bold">{index + 1}. {variant.name}</p><p className="mt-1 text-[10px] text-muted">{variant.category} · {variant.careerLevel}</p></div>
+                    <span className="rounded-lg bg-green/10 px-2 py-1 text-xs font-bold text-green">{itemATS.score} ATS</span>
+                  </div>
+                  <p className="mt-2 text-[10px] leading-4 text-muted">{variant.recommendationReason}</p>
+                  <p className="mt-2 text-[10px] font-semibold text-green">{variant.compatibility}</p>
+                  <div className="mt-2 flex flex-wrap gap-1">
+                    {itemATS.matchedKeywords.slice(0, 4).map((keyword) => <span key={keyword} className="rounded-full bg-green/10 px-2 py-0.5 text-[9px] text-green">{keyword}</span>)}
+                    {itemATS.missingKeywords.slice(0, 3).map((keyword) => <span key={keyword} className="rounded-full bg-amber-50 px-2 py-0.5 text-[9px] text-amber-800">Missing: {keyword}</span>)}
+                  </div>
+                  <details className="mt-2 text-[10px]">
+                    <summary className="cursor-pointer font-semibold text-muted">ATS score breakdown and suggestions</summary>
+                    <div className="mt-2 space-y-1.5">
+                      {itemATS.categories.map((category) => <p key={category.name} className="flex justify-between gap-2 text-muted">
+                        <span>{category.name}</span><span className="font-semibold">{category.score}/{category.max}</span>
+                      </p>)}
+                      {itemATS.issues.slice(0, 3).map((issue) => <p key={issue} className="leading-4 text-amber-800">{issue}</p>)}
+                    </div>
+                  </details>
+                  <button type="button" aria-pressed={selected} onClick={() => {
+                    if (variant.resume) setResume(variant.resume);
+                    chooseTemplate(variant.templateId);
+                    if (variant.savedResumeId) setSavedId(variant.savedResumeId);
+                  }} className={`mt-3 w-full rounded-lg px-3 py-2 text-[10px] font-semibold ${selected ? "bg-green text-white" : "border border-stone-200 hover:border-green"}`}>
+                    {selected ? "Editing this version" : "Preview and edit"}
+                  </button>
+                </article>;
+              })}
+            </div>
+          </section>}
           <div className="min-w-0">
             <div className="mb-3 flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-stone-200 bg-white px-4 py-3 shadow-sm">
               <div className="flex items-center gap-2"><span className="grid h-8 w-8 place-items-center rounded-lg bg-[#eff6ed] text-green"><Gauge size={17} /></span><div><p className="text-xs font-bold">Live ATS check</p><p className="text-[10px] text-muted">Updates as you edit</p></div></div>
@@ -1141,8 +1461,8 @@ export default function Home({ initialResume, initialJobDescription, resumeId, i
                     const style = match ? skillStatusStyles[match.status] : atsMatch ? "bg-[#edf7ef] text-green" : "bg-stone-100 text-muted";
                     return <div key={item.keyword} className="flex items-center justify-between gap-2 text-[10px]"><span className="truncate">{item.keyword}</span><span className={`shrink-0 rounded px-1.5 py-0.5 ${style}`}>{label}</span></div>;
                   })}</div> : <p className="mt-3 text-[10px] leading-4 text-muted">Paste a job description to see relevant terms here.</p>}
-                  {ats.missingKeywords.length > 0 && <button onClick={tailorResume} disabled={!jobDescription.trim() || busy === "tailor"} className="mt-4 flex w-full items-center justify-center rounded-xl bg-ink px-3 py-2.5 text-[11px] font-semibold text-white hover:bg-green disabled:cursor-not-allowed disabled:opacity-50">
-                    {busy === "tailor" ? <LoaderCircle className="mr-1.5 animate-spin" size={13} /> : <Sparkles className="mr-1.5" size={13} />} AI tailor resume
+                  {ats.missingKeywords.length > 0 && <button onClick={() => void generateResumeVariants()} disabled={!analysis || !jobDescription.trim() || busy === "variants" || !hasResumeDetails || reviewingImport} className="mt-4 flex w-full items-center justify-center rounded-xl bg-ink px-3 py-2.5 text-[11px] font-semibold text-white hover:bg-green disabled:cursor-not-allowed disabled:opacity-50">
+                    {busy === "variants" ? <LoaderCircle className="mr-1.5 animate-spin" size={13} /> : <Sparkles className="mr-1.5" size={13} />} Generate tailored versions
                   </button>}
                 </section>
                 {questionMatches.length > 0 && <section className="rounded-2xl border border-stone-200 bg-white p-4 shadow-card">

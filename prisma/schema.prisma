@@ -69,16 +69,23 @@ model VerificationToken {
 }
 
 model Resume {
-  id             String   @id @default(cuid())
-  title          String
-  data           Json
-  template       String   @default("student-classic")
-  jobDescription String?  @db.Text
-  atsScore       Int      @default(0)
-  userId         String
-  user           User     @relation(fields: [userId], references: [id], onDelete: Cascade)
-  createdAt      DateTime @default(now())
-  updatedAt      DateTime @updatedAt
+  id                     String          @id @default(cuid())
+  title                  String
+  data                   Json
+  template               String          @default("student-classic")
+  jobDescription         String?         @db.Text
+  jobDescriptionRecordId String?
+  jobDescriptionRecord   JobDescription? @relation(fields: [jobDescriptionRecordId], references: [id], onDelete: SetNull)
+  atsScore               Int             @default(0)
+  atsAnalysis            Json?
+  variantGroupId         String?
+  variantNumber          Int?
+  userId                 String
+  user                   User            @relation(fields: [userId], references: [id], onDelete: Cascade)
+  createdAt              DateTime        @default(now())
+  updatedAt              DateTime        @updatedAt
+
+  @@index([userId, variantGroupId])
 }
 
 model MasterProfile {
@@ -121,5 +128,6 @@ model JobDescription {
   content    String
   userId     String
   user       User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  resumes    Resume[]
   createdAt  DateTime @default(now())
 }

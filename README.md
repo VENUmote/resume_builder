@@ -60,6 +60,8 @@ npm run build
 - Live ATS heuristic with weighted keyword, layout, sections, contact, readability, and length categories.
 - Fifty-six distinct career-specific resume templates for students, freshers, technical and non-technical professionals, and experienced leaders. The library includes ATS-friendly single-column options plus a clearly labeled creative option. Search, category filters, role-based recommendations, full previews, and color variants are available in the builder; selected section order and visual style carry through preview, print/PDF, DOCX export, and saved resumes.
 - Optional GPT-4o-mini tailoring (never treat generated metrics or claims as verified).
+- JD-driven generation of four role/career-matched, ATS-friendly template versions using the same candidate content; each version receives a calculated ATS analysis, and template appearance does not affect the score.
+- Save generated versions together as an account-owned version group, linked to the saved job description. Open any saved version from the dashboard to restore its content and compare its group.
 - Google OAuth and email magic-link authentication (email delivery through Resend).
 - Download an editable `.docx`; create a text-selectable PDF using the browser's **Print → Save as PDF** dialog.
 
@@ -70,5 +72,5 @@ npm run build
 - The Vercel project uses Node.js 22.x and is connected to the `main` branch. Pushes to `main` deploy to production; pull requests receive Vercel preview deployments.
 - GitHub Actions runs `.github/workflows/ci.yml` for pull requests and pushes to `main`, checking dependencies, TypeScript, tests, and the production build on Node.js 22.
 - The Vercel project uses Prisma Postgres. The current Prisma schema has been applied to the production database with `npx prisma db push`.
-- Configure `OPENAI_API_KEY` to enable optional AI features. Google OAuth and email magic-link sign-in also require the corresponding Google or Resend credentials; guest editing and browser-local drafts work without them.
+- Configure `OPENAI_API_KEY` to enable AI JD tailoring and multi-version generation. Google OAuth and email magic-link sign-in also require the corresponding Google or Resend credentials; guest editing and browser-local drafts work without them.
 - For local database changes, update the Prisma schema and run `npx prisma db push` against the intended database. Never commit `.env`, `.env.local`, or provider credentials.
