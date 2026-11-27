@@ -72,7 +72,7 @@ model Resume {
   id             String   @id @default(cuid())
   title          String
   data           Json
-  template       String   @default("classic-slate")
+  template       String   @default("student-classic")
   jobDescription String?  @db.Text
   atsScore       Int      @default(0)
   userId         String

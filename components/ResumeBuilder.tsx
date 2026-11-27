@@ -9,7 +9,18 @@ import { analyzeATS } from "@/lib/ats";
 import { emptyResume, ResumeImportResultSchema, ResumeSchema, type Resume, type ResumeImportResult } from "@/lib/resume";
 import { addVerifiedRequirements, analyzeSkillMatches, applyConfirmedRequirements, hasEquivalentSkill, type ConfirmedRequirement, type SkillMatchStatus } from "@/lib/skill-matching";
 import { isSkillRequirement, resumeSkillCategoryForJD, type JDRequirement } from "@/lib/jd-requirements";
-import { getResumeTemplate, resumeTemplates } from "@/lib/resume-templates";
+import {
+  getResumeTemplate,
+  getTemplateRecommendationReason,
+  getTemplateRecommendationScore,
+  matchesTemplateFilter,
+  resumeTemplates,
+  templateFilters,
+  templateSortOptions,
+  type ResumeTemplate,
+  type TemplateFilterId,
+  type TemplateSortId
+} from "@/lib/resume-templates";
 
 const sampleJD = `Product-minded Frontend Engineer
 About the role
@@ -27,6 +38,55 @@ What we're looking for
 - Familiarity with design systems and accessibility (WCAG)
 - Clear communication and problem-solving skills
 - Bachelor's degree in Computer Science or equivalent experience`;
+
+const sampleTemplateResume = ResumeSchema.parse({
+  personal: { name: "Sample Candidate", email: "sample@example.com", phone: "(555) 010-0000", location: "Sample City" },
+  summary: "SAMPLE CONTENT: A short, role-focused professional summary. Replace this illustrative text with your own verified experience.",
+  experience: [{
+    company: "Example Company",
+    role: "Sample Software Engineer",
+    location: "Remote",
+    startDate: "Jan 2023",
+    endDate: "Present",
+    bullets: ["Example achievement bullet showing a clear action and result."],
+    technologies: ["Sample technology"]
+  }],
+  education: [{ institution: "Example University", degree: "Bachelor of Science", field: "Computer Science", year: "2022" }],
+  skills: { technical: ["Sample skill", "Example skill"], tools: ["Sample tool"] },
+  projects: [{ name: "Sample Project", tech: "Example stack", description: "Illustrative project details, not a candidate claim." }]
+});
+
+const sectionLabels: Record<ResumeTemplate["sectionOrder"][number], string> = {
+  summary: "Professional Summary",
+  experience: "Experience",
+  internships: "Internships",
+  skills: "Skills",
+  projects: "Projects",
+  education: "Education",
+  certifications: "Certifications",
+  achievements: "Achievements",
+  awards: "Awards",
+  publications: "Publications",
+  languages: "Languages",
+  volunteerExperience: "Volunteer Experience",
+  leadership: "Leadership",
+  additionalInformation: "Additional Information",
+  customSections: "Additional Sections"
+};
+
+function TemplateThumbnail({ template }: { template: ResumeTemplate }) {
+  return <div
+    aria-label={`${template.name} sample layout`}
+    className={`resume-paper template-family-${template.layout} template-layout-${template.layout} template-palette-${template.palette} template-thumbnail`}
+  >
+    <header><h1>Sample Candidate</h1><p>sample@example.com | Sample City</p></header>
+    {template.sectionOrder.slice(0, 3).map((section) => <section key={section}>
+      <h2>{sectionLabels[section]}</h2>
+      <p>Illustrative resume content for this section.</p>
+      <p>Action-focused sample detail and relevant context.</p>
+    </section>)}
+  </div>;
+}
 
 type Analysis = {
   jobTitle: string;
@@ -116,6 +176,10 @@ export default function Home({ initialResume, initialJobDescription, resumeId, i
   const [analysis, setAnalysis] = useState<Analysis | null>(null);
   const [template, setTemplate] = useState(() => getResumeTemplate(initialTemplate).id);
   const [showTemplateGallery, setShowTemplateGallery] = useState(false);
+  const [templateQuery, setTemplateQuery] = useState("");
+  const [templateFilter, setTemplateFilter] = useState<TemplateFilterId>("all");
+  const [templateSort, setTemplateSort] = useState<TemplateSortId>("popular");
+  const [previewTemplateId, setPreviewTemplateId] = useState<string | null>(null);
   const [paperSize, setPaperSize] = useState<"A4" | "Letter">("Letter");
   const [notice, setNotice] = useState("");
   const [busy, setBusy] = useState("");
@@ -231,6 +295,38 @@ export default function Home({ initialResume, initialJobDescription, resumeId, i
   }, []);
 
   const ats = useMemo(() => analyzeATS(resume, jobDescription), [resume, jobDescription]);
+  const recommendationContext = useMemo(() => [
+    jobTitle,
+    jobDescription,
+    ...Object.values(resume.skills).flat(),
+    ...resume.experience.flatMap((item) => [item.role, item.company, ...item.technologies]),
+    ...resume.projects.flatMap((item) => [item.name, item.tech])
+  ].filter(Boolean).join(" "), [jobDescription, jobTitle, resume]);
+  const visibleTemplates = useMemo(() => {
+    const query = templateQuery.trim().toLowerCase();
+    const filtered = resumeTemplates.filter((item) => {
+      if (!matchesTemplateFilter(item, templateFilter)) return false;
+      if (!query) return true;
+      return [
+        item.name, item.category, item.careerLevel, item.industry, item.description,
+        item.layoutName, ...item.roles, ...item.tags
+      ].join(" ").toLowerCase().includes(query);
+    });
+    const score = (item: ResumeTemplate) => getTemplateRecommendationScore(item, recommendationContext);
+    return filtered.sort((a, b) => {
+      if (templateSort === "recommended") return score(b) - score(a) || a.releaseOrder - b.releaseOrder;
+      if (templateSort === "ats") return a.atsCompatibility.localeCompare(b.atsCompatibility) || a.name.localeCompare(b.name);
+      if (templateSort === "recent") return b.releaseOrder - a.releaseOrder;
+      if (templateSort === "alphabetical") return a.name.localeCompare(b.name);
+      return a.releaseOrder - b.releaseOrder;
+    });
+  }, [recommendationContext, templateFilter, templateQuery, templateSort]);
+  const selectedTemplate = getResumeTemplate(template);
+  const previewTemplate = previewTemplateId ? getResumeTemplate(previewTemplateId) : null;
+  const hasResumeDetails = Boolean(
+    resume.personal.name || resume.summary || resume.experience.length || resume.education.length ||
+    resume.projects.length || Object.values(resume.skills).some((skills) => skills.length)
+  );
   function updatePersonal(key: keyof Resume["personal"], value: string) {
     setResume((current) => ({ ...current, personal: { ...current.personal, [key]: value } }));
   }
@@ -665,11 +761,68 @@ export default function Home({ initialResume, initialJobDescription, resumeId, i
               <h1 className="text-3xl font-semibold tracking-tight sm:text-[38px]">Make your experience <span className="text-green">impossible to miss.</span></h1>
               <p className="mt-2 max-w-2xl text-sm text-muted">Shape your story around the role. Get clear, practical feedback before you apply.</p>
             </div>
-            <div className="flex gap-2">
+            <div className="flex flex-wrap gap-2">
+              <button type="button" title={`Selected: ${selectedTemplate.name}`} aria-expanded={showTemplateGallery} onClick={() => setShowTemplateGallery((open) => !open)} className="rounded-xl border border-stone-200 bg-white px-4 py-2.5 text-sm font-semibold shadow-sm hover:border-green">
+                Choose template ({resumeTemplates.length})
+              </button>
               <button onClick={saveResume} className="rounded-xl border border-stone-200 bg-white px-4 py-2.5 text-sm font-semibold shadow-sm hover:border-green">{saved ? <><Check className="mr-1 inline" size={15} /> Saved</> : "Save draft"}</button>
               <button onClick={() => setModal(true)} className="rounded-xl bg-ink px-4 py-2.5 text-sm font-semibold text-white shadow-sm hover:bg-green"><ArrowDownToLine className="mr-1.5 inline" size={16} /> Export</button>
             </div>
           </div>
+          {showTemplateGallery && <section aria-label="Choose a resume template" className="mt-5 rounded-2xl border border-stone-200 bg-white p-4 shadow-card">
+            <div className="mb-3 flex items-start justify-between gap-3">
+              <div><p className="text-lg font-bold">Choose a Resume That Tells Your Story</p><p className="mt-1 text-xs text-muted">Explore {resumeTemplates.length} professional designs matched to your career stage and job goals.</p></div>
+              <button type="button" aria-label="Close template gallery" onClick={() => setShowTemplateGallery(false)}><X size={15} /></button>
+            </div>
+            <div className="mb-4 grid gap-2 md:grid-cols-[minmax(0,1fr)_220px_190px]">
+              <label className="text-[11px] font-semibold">Search templates
+                <input value={templateQuery} onChange={(event) => setTemplateQuery(event.target.value)} placeholder="Name, role, industry, or style"
+                  className="mt-1 block w-full rounded-lg border border-stone-200 bg-white px-3 py-2 text-xs font-normal outline-none focus:border-green" />
+              </label>
+              <label className="text-[11px] font-semibold">Category
+                <select value={templateFilter} onChange={(event) => setTemplateFilter(event.target.value as TemplateFilterId)}
+                  className="mt-1 block w-full rounded-lg border border-stone-200 bg-white px-3 py-2 text-xs font-normal">
+                  {templateFilters.map((filter) => <option key={filter.id} value={filter.id}>{filter.name}</option>)}
+                </select>
+              </label>
+              <label className="text-[11px] font-semibold">Sort by
+                <select value={templateSort} onChange={(event) => setTemplateSort(event.target.value as TemplateSortId)}
+                  className="mt-1 block w-full rounded-lg border border-stone-200 bg-white px-3 py-2 text-xs font-normal">
+                  {templateSortOptions.map((option) => <option key={option.id} value={option.id}>{option.name}</option>)}
+                </select>
+              </label>
+            </div>
+            <p className="mb-2 text-[10px] text-muted" role="status">{visibleTemplates.length} templates · Selecting one updates the live preview without changing your resume content.</p>
+            {visibleTemplates.length === 0
+              ? <p className="rounded-xl border border-dashed border-stone-300 p-6 text-center text-sm text-muted">No templates match those filters. Try another search or category.</p>
+              : <div className="grid max-h-[520px] grid-cols-1 gap-3 overflow-y-auto pr-1 sm:grid-cols-2 xl:grid-cols-3">
+                {visibleTemplates.map((item) => {
+                  const selected = item.id === template;
+                  const recommendationScore = getTemplateRecommendationScore(item, recommendationContext);
+                  const recommended = Boolean(recommendationContext.trim()) && recommendationScore > 0.1;
+                  return <article key={item.id} className={`rounded-xl border p-3 ${selected ? "border-green ring-1 ring-green" : "border-stone-200"}`}>
+                    <TemplateThumbnail template={item} />
+                    <div className="mt-2 flex flex-wrap gap-1">
+                      <span className="rounded-full bg-green/10 px-2 py-0.5 text-[9px] font-semibold text-green">{item.atsCompatibility}</span>
+                      <span className="rounded-full bg-stone-100 px-2 py-0.5 text-[9px] text-muted">{item.recommendedLength}</span>
+                      {recommended && <span className="rounded-full bg-blue-50 px-2 py-0.5 text-[9px] font-semibold text-blue-700">Recommended</span>}
+                    </div>
+                    <div className="mt-2 flex items-start justify-between gap-2">
+                      <div><h3 className="text-xs font-bold">{item.name}</h3><p className="mt-0.5 text-[10px] text-muted">{item.category} · {item.careerLevel}</p></div>
+                      <span className="shrink-0 rounded-md px-2 py-1 text-[9px] font-semibold" style={{ color: item.accent, backgroundColor: `${item.accent}12` }}>{item.paletteName}</span>
+                    </div>
+                    <p className="mt-2 min-h-8 text-[10px] leading-4 text-muted">{item.description}</p>
+                    {recommended && <p className="mt-1 text-[10px] text-blue-700">{getTemplateRecommendationReason(item, recommendationContext)}</p>}
+                    <div className="mt-3 flex gap-2">
+                      <button type="button" onClick={() => setPreviewTemplateId(item.id)} className="flex-1 rounded-lg border border-stone-200 px-2 py-2 text-[10px] font-semibold hover:border-green">Preview</button>
+                      <button type="button" aria-pressed={selected} onClick={() => chooseTemplate(item.id)} className="flex-1 rounded-lg bg-green px-2 py-2 text-[10px] font-semibold text-white hover:bg-[#1d6549]">
+                        {selected ? "Selected" : "Use template"}
+                      </button>
+                    </div>
+                  </article>;
+                })}
+              </div>}
+          </section>}
           <div className="mt-7 flex flex-wrap items-center gap-2 text-xs font-semibold text-muted">
             <span className="grid h-7 w-7 place-items-center rounded-full bg-green text-white">1</span><span className="text-ink">Job description</span><ArrowRight size={14} className="mx-1" />
             <span className="grid h-7 w-7 place-items-center rounded-full bg-green text-white">2</span><span className="text-ink">Your experience</span><ArrowRight size={14} className="mx-1" />
@@ -956,38 +1109,11 @@ export default function Home({ initialResume, initialJobDescription, resumeId, i
             <div className="mb-3 flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-stone-200 bg-white px-4 py-3 shadow-sm">
               <div className="flex items-center gap-2"><span className="grid h-8 w-8 place-items-center rounded-lg bg-[#eff6ed] text-green"><Gauge size={17} /></span><div><p className="text-xs font-bold">Live ATS check</p><p className="text-[10px] text-muted">Updates as you edit</p></div></div>
               <div className="flex items-center gap-2">
-                <button type="button" aria-expanded={showTemplateGallery} onClick={() => setShowTemplateGallery((open) => !open)} className="rounded-lg border border-stone-200 bg-white px-2.5 py-2 text-xs font-semibold hover:border-green">
-                  Templates ({resumeTemplates.length})
-                </button>
                 <label className="sr-only" htmlFor="paper">Paper size</label><select id="paper" value={paperSize} onChange={(event) => setPaperSize(event.target.value as "A4" | "Letter")} className="rounded-lg border border-stone-200 bg-white px-2.5 py-2 text-xs">
                   <option value="Letter">Letter</option><option value="A4">A4</option>
                 </select>
               </div>
             </div>
-            {showTemplateGallery && <section aria-label="Choose a resume template" className="mb-4 rounded-2xl border border-stone-200 bg-white p-4 shadow-card">
-              <div className="mb-3 flex items-start justify-between gap-3">
-                <div><p className="text-sm font-bold">Choose a professional template</p><p className="mt-1 text-[10px] leading-4 text-muted">40 single-column, text-first layouts. Your selected template is saved with the resume.</p></div>
-                <button type="button" aria-label="Close template gallery" onClick={() => setShowTemplateGallery(false)}><X size={15} /></button>
-              </div>
-              <div className="grid max-h-[360px] grid-cols-2 gap-2 overflow-y-auto pr-1 sm:grid-cols-3 lg:grid-cols-4">
-                {resumeTemplates.map((item) => {
-                  const selected = item.id === template;
-                  return <button key={item.id} type="button" aria-pressed={selected} onClick={() => chooseTemplate(item.id)}
-                    className={`rounded-xl border p-2 text-left transition hover:border-green ${selected ? "border-green bg-green/5 ring-1 ring-green" : "border-stone-200 bg-white"}`}>
-                    <span aria-hidden="true" className="block h-[72px] rounded border border-stone-200 bg-white p-2">
-                      <span className="block h-1.5 w-1/2 rounded" style={{ backgroundColor: item.accent }} />
-                      <span className="mt-2 block h-px w-full bg-stone-300" />
-                      <span className="mt-2 block h-1 w-2/3 rounded bg-stone-300" />
-                      <span className="mt-1.5 block h-1 w-full rounded bg-stone-200" />
-                      <span className="mt-1.5 block h-1 w-4/5 rounded bg-stone-200" />
-                      <span className="mt-2 block h-px w-full bg-stone-300" />
-                    </span>
-                    <span className="mt-2 block text-[10px] font-bold">{item.name}</span>
-                    <span className="mt-0.5 block truncate text-[9px] text-muted">{item.note}</span>
-                  </button>;
-                })}
-              </div>
-            </section>}
             <div className="grid grid-cols-1 gap-4 2xl:grid-cols-[minmax(0,1fr)_230px]">
               <div className="min-w-0 overflow-auto rounded-2xl border border-stone-200 bg-[#e9ece8] p-4 sm:p-6">
                 <div className="mb-3 flex items-center justify-between text-[10px] font-semibold uppercase tracking-wider text-muted"><span>Live preview · {paperSize}</span><span className="flex items-center gap-1"><span className="h-1.5 w-1.5 rounded-full bg-green" /> Preview updates as you edit</span></div>
@@ -1097,6 +1223,42 @@ export default function Home({ initialResume, initialJobDescription, resumeId, i
             </div>
           </div>
         </section>
+        {previewTemplate && <div className="fixed inset-0 z-[60] overflow-y-auto bg-ink/70 p-3 sm:p-6" role="presentation" onMouseDown={(event) => { if (event.target === event.currentTarget) setPreviewTemplateId(null); }}>
+          <section role="dialog" aria-modal="true" aria-labelledby="template-preview-heading" className="mx-auto my-2 max-w-6xl rounded-2xl bg-white p-4 shadow-2xl sm:my-8 sm:p-6">
+            <div className="flex items-start justify-between gap-4">
+              <div><p className="text-[10px] font-bold uppercase tracking-wider text-green">Full template preview</p><h2 id="template-preview-heading" className="mt-1 text-xl font-bold">{previewTemplate.name}</h2></div>
+              <button type="button" aria-label="Close template preview" onClick={() => setPreviewTemplateId(null)} className="rounded-lg p-2 hover:bg-stone-100"><X size={18} /></button>
+            </div>
+            <div className="mt-5 grid gap-5 lg:grid-cols-[minmax(0,1fr)_260px]">
+              <div className="min-w-0">
+                {!hasResumeDetails && <p className="mb-3 rounded-lg bg-amber-50 px-3 py-2 text-xs text-amber-900">Sample preview uses fictional content only. It will not be added to your resume.</p>}
+                <div className="max-h-[70vh] overflow-auto rounded-xl bg-stone-100 p-3 sm:p-5">
+                  <ResumePreview resume={hasResumeDetails ? resume : sampleTemplateResume} template={previewTemplate.id} />
+                </div>
+              </div>
+              <aside className="space-y-4">
+                <p className="text-sm leading-6 text-muted">{previewTemplate.description}</p>
+                <div className="flex flex-wrap gap-2">
+                  <span className="rounded-full bg-green/10 px-2.5 py-1 text-[10px] font-semibold text-green">{previewTemplate.atsCompatibility}</span>
+                  <span className="rounded-full bg-stone-100 px-2.5 py-1 text-[10px]">{previewTemplate.recommendedLength}</span>
+                </div>
+                <div><p className="text-xs font-bold">Recommended for</p><p className="mt-1 text-xs text-muted">{previewTemplate.careerLevel} · {previewTemplate.industry}</p></div>
+                <div>
+                  <p className="mb-2 text-xs font-bold">Customize color</p>
+                  <div className="flex flex-wrap gap-2">
+                    {resumeTemplates.filter((item) => item.layout === previewTemplate.layout).map((variant) =>
+                      <button key={variant.id} type="button" aria-label={`${variant.paletteName} color`} aria-pressed={variant.id === previewTemplate.id}
+                        onClick={() => setPreviewTemplateId(variant.id)} className={`h-8 w-8 rounded-full border-2 ${variant.id === previewTemplate.id ? "border-ink ring-2 ring-green" : "border-white ring-1 ring-stone-300"}`} style={{ backgroundColor: variant.accent }} />
+                    )}
+                  </div>
+                </div>
+                <button type="button" onClick={() => { chooseTemplate(previewTemplate.id); setPreviewTemplateId(null); }}
+                  className="w-full rounded-xl bg-green px-4 py-3 text-sm font-semibold text-white hover:bg-[#1d6549]">Use This Template</button>
+                <button type="button" onClick={() => setPreviewTemplateId(null)} className="w-full rounded-xl border border-stone-200 px-4 py-3 text-sm font-semibold hover:border-green">Back to Templates</button>
+              </aside>
+            </div>
+          </section>
+        </div>}
         {modal && <div className="fixed inset-0 z-50 grid place-items-center bg-ink/40 p-4" role="presentation" onMouseDown={(event) => { if (event.target === event.currentTarget) setModal(false); }}>
           <section role="dialog" aria-modal="true" aria-labelledby="export-heading" className="w-full max-w-md rounded-2xl bg-white p-6 shadow-2xl">
             <div className="flex items-start justify-between"><div><h2 id="export-heading" className="text-lg font-bold">Ready to take it with you?</h2><p className="mt-1 text-sm text-muted">Choose an editable Word file or print-ready PDF.</p></div><button aria-label="Close export dialog" onClick={() => setModal(false)}><X size={18} /></button></div>

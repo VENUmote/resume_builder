@@ -58,7 +58,7 @@ npm run build
 - Optional AI extraction is source-grounded and validated; if it fails, deterministic extraction remains available. Imported details may be incomplete and must be reviewed.
 - Edit contact details, summary, work history, education, skills, projects, internships, certifications, and additional sections in the guided editor.
 - Live ATS heuristic with weighted keyword, layout, sections, contact, readability, and length categories.
-- Forty selectable single-column ATS-safe templates across eight layouts and five professional colorways. The selected template is saved with each account resume and styled in the preview, print/PDF, and DOCX export.
+- Fifty-six distinct career-specific resume templates for students, freshers, technical and non-technical professionals, and experienced leaders. The library includes ATS-friendly single-column options plus a clearly labeled creative option. Search, category filters, role-based recommendations, full previews, and color variants are available in the builder; selected section order and visual style carry through preview, print/PDF, DOCX export, and saved resumes.
 - Optional GPT-4o-mini tailoring (never treat generated metrics or claims as verified).
 - Google OAuth and email magic-link authentication (email delivery through Resend).
 - Download an editable `.docx`; create a text-selectable PDF using the browser's **Print → Save as PDF** dialog.

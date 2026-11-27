@@ -1,7 +1,7 @@
-import { Document, HeadingLevel, Packer, Paragraph, TextRun } from "docx";
+import { AlignmentType, Document, HeadingLevel, Packer, Paragraph, TextRun } from "docx";
 import { NextResponse } from "next/server";
 import { ResumeSchema } from "@/lib/resume";
-import { getResumeTemplate } from "@/lib/resume-templates";
+import { getResumeTemplate, type ResumeSectionId } from "@/lib/resume-templates";
 
 function section(title: string, lines: Paragraph[], accent: string) {
   if (!lines.length) return [];
@@ -30,53 +30,56 @@ export async function POST(request: Request) {
   const resume = parsed.data;
   const template = getResumeTemplate(typeof body?.template === "string" ? body.template : undefined);
   const accent = template.accent.slice(1);
-  const font = template.family === "editorial" || template.family === "elegant" ? "Times New Roman" : "Arial";
+  const alignment = template.layout === "centered" ? AlignmentType.CENTER : AlignmentType.LEFT;
+  const sections: Record<ResumeSectionId, Paragraph[]> = {
+    summary: section("Professional Summary", resume.summary ? [new Paragraph(resume.summary)] : [], accent),
+    experience: section("Experience", resume.experience.flatMap((item) => [
+      new Paragraph({ children: [new TextRun({ text: `${item.role}${item.company ? ` | ${item.company}` : ""}`, bold: true })] }),
+      ...bulletParagraphs([...item.bullets, ...item.responsibilities, ...item.achievements]),
+      ...(item.technologies.length ? [new Paragraph(`Technologies: ${item.technologies.join(", ")}`)] : [])
+    ]), accent),
+    internships: section("Internships", resume.internships.flatMap((item) => [
+      new Paragraph({ children: [new TextRun({ text: `${item.position}${item.organization ? ` | ${item.organization}` : ""}`, bold: true })] }),
+      ...bulletParagraphs([...item.responsibilities, ...item.outcomes]),
+      ...(item.technologies.length ? [new Paragraph(`Technologies: ${item.technologies.join(", ")}`)] : [])
+    ]), accent),
+    skills: section("Skills", [...new Set(Object.values(resume.skills).flat())].length
+      ? [new Paragraph([...new Set(Object.values(resume.skills).flat())].join(", "))]
+      : [], accent),
+    projects: section("Projects", resume.projects.flatMap((item) => [
+      new Paragraph({ children: [new TextRun({ text: `${item.name}${item.tech ? ` | ${item.tech}` : ""}${item.duration ? ` | ${item.duration}` : ""}: `, bold: true }), new TextRun(`${item.description}${item.link ? ` | ${item.link}` : ""}`)] }),
+      ...bulletParagraphs([...item.responsibilities, ...item.achievements])
+    ]), accent),
+    education: section("Education", resume.education.flatMap((item) => [
+      new Paragraph([item.degree, item.field, item.institution, item.location, item.year, item.startYear, item.gpa, item.percentage].filter(Boolean).join(" | ")),
+      ...bulletParagraphs([...item.coursework.map((course) => `Coursework: ${course}`), ...item.academicAchievements])
+    ]), accent),
+    certifications: section("Certifications", resume.certifications.map((item) =>
+      new Paragraph([item.name, item.issuer, item.year, item.credentialUrl].filter(Boolean).join(" | "))
+    ), accent),
+    achievements: section("Achievements", bulletParagraphs(resume.achievements), accent),
+    awards: section("Awards", bulletParagraphs(resume.awards), accent),
+    publications: section("Publications", bulletParagraphs(resume.publications), accent),
+    languages: section("Languages", bulletParagraphs(resume.languages), accent),
+    volunteerExperience: section("Volunteer Experience", bulletParagraphs(resume.volunteerExperience), accent),
+    leadership: section("Leadership", bulletParagraphs(resume.leadership), accent),
+    additionalInformation: section("Additional Information", bulletParagraphs(resume.additionalInformation), accent),
+    customSections: resume.customSections.flatMap((custom) => section(custom.heading, bulletParagraphs(custom.content), accent))
+  };
   const paragraphs: Paragraph[] = [
     new Paragraph({
       children: [new TextRun({ text: resume.personal.name || "Your Name", bold: true, color: accent, size: 32 })],
-      heading: HeadingLevel.TITLE
+      heading: HeadingLevel.TITLE,
+      alignment
     }),
-    new Paragraph({ children: [new TextRun([
+    new Paragraph({ alignment, children: [new TextRun([
       resume.personal.email, resume.personal.phone, resume.personal.location,
       resume.personal.linkedin, resume.personal.github, resume.personal.portfolio, resume.personal.website
-    ].filter(Boolean).join(" | "))] })
+    ].filter(Boolean).join(" | "))] }),
+    ...template.sectionOrder.flatMap((id) => sections[id])
   ];
-  paragraphs.push(...section("Summary", resume.summary ? [new Paragraph(resume.summary)] : [], accent));
-  paragraphs.push(...section("Experience", resume.experience.flatMap((item) => [
-    new Paragraph({ children: [new TextRun({ text: `${item.role}${item.company ? ` | ${item.company}` : ""}`, bold: true })] }),
-    ...bulletParagraphs([...item.bullets, ...item.responsibilities, ...item.achievements]),
-    ...(item.technologies.length ? [new Paragraph(`Technologies: ${item.technologies.join(", ")}`)] : [])
-  ]), accent));
-  paragraphs.push(...section("Education", resume.education.flatMap((item) => [
-    new Paragraph([item.degree, item.field, item.institution, item.location, item.year, item.startYear, item.gpa, item.percentage].filter(Boolean).join(" | ")),
-    ...bulletParagraphs([...item.coursework.map((course) => `Coursework: ${course}`), ...item.academicAchievements])
-  ]), accent));
-  const skills = [...new Set(Object.values(resume.skills).flat())];
-  paragraphs.push(...section("Skills", skills.length ? [new Paragraph(skills.join(", "))] : [], accent));
-  paragraphs.push(...section("Projects", resume.projects.flatMap((item) => [
-    new Paragraph({ children: [new TextRun({ text: `${item.name}${item.tech ? ` | ${item.tech}` : ""}${item.duration ? ` | ${item.duration}` : ""}: `, bold: true }), new TextRun(`${item.description}${item.link ? ` | ${item.link}` : ""}`)] }),
-    ...bulletParagraphs([...item.responsibilities, ...item.achievements])
-  ]), accent));
-  paragraphs.push(...section("Certifications", resume.certifications.map((item) =>
-    new Paragraph([item.name, item.issuer, item.year, item.credentialUrl].filter(Boolean).join(" | "))
-  ), accent));
-  paragraphs.push(...section("Internships", resume.internships.flatMap((item) => [
-    new Paragraph({ children: [new TextRun({ text: `${item.position}${item.organization ? ` | ${item.organization}` : ""}`, bold: true })] }),
-    ...bulletParagraphs([...item.responsibilities, ...item.outcomes]),
-    ...(item.technologies.length ? [new Paragraph(`Technologies: ${item.technologies.join(", ")}`)] : [])
-  ]), accent));
-  for (const [title, lines] of [
-    ["Achievements", resume.achievements], ["Awards", resume.awards], ["Publications", resume.publications],
-    ["Languages", resume.languages], ["Volunteer Experience", resume.volunteerExperience],
-    ["Leadership", resume.leadership], ["Additional Information", resume.additionalInformation]
-  ] as const) {
-    paragraphs.push(...section(title, bulletParagraphs(lines), accent));
-  }
-  for (const custom of resume.customSections) {
-    paragraphs.push(...section(custom.heading, bulletParagraphs(custom.content), accent));
-  }
   const document = new Document({
-    styles: { default: { document: { run: { font, size: 22 } } } },
+    styles: { default: { document: { run: { font: template.fontFamily, size: 22 } } } },
     sections: [{ properties: {}, children: paragraphs }]
   });
   const buffer = await Packer.toBuffer(document);
