@@ -15,5 +15,5 @@ export default async function SavedResumePage({ params }: { params: Promise<{ id
     where: { id, user: { email: session.user.email } }
   });
   if (!resume) notFound();
-  return <ResumeBuilder initialResume={ResumeSchema.parse(resume.data)} initialJobDescription={resume.jobDescription ?? ""} resumeId={resume.id} />;
+  return <ResumeBuilder initialResume={ResumeSchema.parse(resume.data)} initialJobDescription={resume.jobDescription ?? ""} resumeId={resume.id} initialTemplate={resume.template} />;
 }

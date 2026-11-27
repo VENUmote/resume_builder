@@ -1,6 +1,6 @@
 "use client";
 
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import Link from "next/link";
 import { signIn } from "next-auth/react";
 import NarsawaLogo from "@/components/NarsawaLogo";
@@ -13,6 +13,14 @@ export default function SignUpPage() {
   const [termsAccepted, setTermsAccepted] = useState(false);
   const [message, setMessage] = useState("");
   const [busy, setBusy] = useState(false);
+  const [callbackUrl, setCallbackUrl] = useState("/dashboard");
+
+  useEffect(() => {
+    const requestedUrl = new URLSearchParams(window.location.search).get("callbackUrl");
+    if (!requestedUrl) return;
+    const target = new URL(requestedUrl, window.location.origin);
+    if (target.origin === window.location.origin) setCallbackUrl(`${target.pathname}${target.search}${target.hash}`);
+  }, []);
 
   async function createAccount(event: React.FormEvent) {
     event.preventDefault();
@@ -39,7 +47,7 @@ export default function SignUpPage() {
         return;
       }
 
-      const result = await signIn("credentials", { email, password, callbackUrl: "/dashboard", redirect: false });
+      const result = await signIn("credentials", { email, password, callbackUrl, redirect: false });
       if (result?.error || !result?.url) {
         setMessage("Your account was created, but automatic sign-in failed. Please sign in.");
         return;
@@ -66,7 +74,7 @@ export default function SignUpPage() {
         <button disabled={busy} className="w-full rounded-xl bg-green px-4 py-3 text-sm font-semibold text-white disabled:opacity-50">{busy ? "Creating account…" : "Create account"}</button>
       </form>
       {message && <p role="alert" className="mt-4 text-xs leading-5 text-rose-700">{message}</p>}
-      <p className="mt-5 text-center text-xs text-muted">Already registered? <Link href="/signin" className="font-semibold text-green hover:underline">Sign in</Link></p>
+      <p className="mt-5 text-center text-xs text-muted">Already registered? <Link href={`/signin?callbackUrl=${encodeURIComponent(callbackUrl)}`} className="font-semibold text-green hover:underline">Sign in</Link></p>
     </section>
   </main>;
 }

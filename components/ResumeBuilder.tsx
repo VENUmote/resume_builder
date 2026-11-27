@@ -9,6 +9,7 @@ import { analyzeATS } from "@/lib/ats";
 import { emptyResume, ResumeImportResultSchema, ResumeSchema, type Resume, type ResumeImportResult } from "@/lib/resume";
 import { addVerifiedRequirements, analyzeSkillMatches, applyConfirmedRequirements, hasEquivalentSkill, type ConfirmedRequirement, type SkillMatchStatus } from "@/lib/skill-matching";
 import { isSkillRequirement, resumeSkillCategoryForJD, type JDRequirement } from "@/lib/jd-requirements";
+import { getResumeTemplate, resumeTemplates } from "@/lib/resume-templates";
 
 const sampleJD = `Product-minded Frontend Engineer
 About the role
@@ -26,14 +27,6 @@ What we're looking for
 - Familiarity with design systems and accessibility (WCAG)
 - Clear communication and problem-solving skills
 - Bachelor's degree in Computer Science or equivalent experience`;
-
-const presets = [
-  { id: "classic", name: "Classic", note: "Traditional and clear" },
-  { id: "modern", name: "Modern", note: "A touch more whitespace" },
-  { id: "compact", name: "Compact", note: "More content per page" },
-  { id: "serif", name: "Editorial", note: "Serif headings" },
-  { id: "minimal", name: "Minimal", note: "Quiet and refined" }
-];
 
 type Analysis = {
   jobTitle: string;
@@ -107,7 +100,12 @@ function ListField({ label, values, onChange, placeholder = "" }: {
   </label>;
 }
 
-export default function Home({ initialResume, initialJobDescription, resumeId }: { initialResume?: Resume; initialJobDescription?: string; resumeId?: string }) {
+export default function Home({ initialResume, initialJobDescription, resumeId, initialTemplate }: {
+  initialResume?: Resume;
+  initialJobDescription?: string;
+  resumeId?: string;
+  initialTemplate?: string;
+}) {
   const [resume, setResume] = useState<Resume>(initialResume ?? emptyResume);
   const [jobDescription, setJobDescription] = useState("");
   const [jobTitle, setJobTitle] = useState("");
@@ -116,12 +114,14 @@ export default function Home({ initialResume, initialJobDescription, resumeId }:
   const [experienceRequirements, setExperienceRequirements] = useState("");
   const [savedJobDescriptions, setSavedJobDescriptions] = useState<SavedJobDescription[]>([]);
   const [analysis, setAnalysis] = useState<Analysis | null>(null);
-  const [template, setTemplate] = useState("classic");
+  const [template, setTemplate] = useState(() => getResumeTemplate(initialTemplate).id);
+  const [showTemplateGallery, setShowTemplateGallery] = useState(false);
   const [paperSize, setPaperSize] = useState<"A4" | "Letter">("Letter");
   const [notice, setNotice] = useState("");
   const [busy, setBusy] = useState("");
   const [modal, setModal] = useState(false);
   const [saved, setSaved] = useState(false);
+  const [showAccountSavePrompt, setShowAccountSavePrompt] = useState(false);
   const [showEditor, setShowEditor] = useState(true);
   const [savedId, setSavedId] = useState(resumeId);
   const [pendingImport, setPendingImport] = useState<ResumeImportResult | null>(null);
@@ -138,15 +138,32 @@ export default function Home({ initialResume, initialJobDescription, resumeId }:
       setResume(initialResume);
       setJobDescription(initialJobDescription ?? "");
       setSavedId(resumeId);
+      setTemplate(getResumeTemplate(initialTemplate).id);
       return;
     }
     try {
       const savedResume = localStorage.getItem("forma-resume");
       const savedJD = localStorage.getItem("forma-jd");
+      const savedTemplate = localStorage.getItem("forma-template");
       if (savedResume) setResume(JSON.parse(savedResume));
       if (savedJD) setJobDescription(savedJD);
+      if (savedTemplate) setTemplate(getResumeTemplate(savedTemplate).id);
     } catch { setNotice("Saved draft could not be loaded."); }
-  }, [initialJobDescription, initialResume, resumeId]);
+  }, [initialJobDescription, initialResume, initialTemplate, resumeId]);
+
+  function chooseTemplate(templateId: string) {
+    const selected = getResumeTemplate(templateId);
+    setTemplate(selected.id);
+    setSaved(false);
+    try {
+      localStorage.setItem("forma-template", selected.id);
+      setNotice("");
+    } catch (error) {
+      console.error("Could not save the selected template on this device", error);
+      setNotice("Template selected for this session, but could not be saved on this device.");
+    }
+    setShowTemplateGallery(false);
+  }
 
   useEffect(() => {
     try {
@@ -421,12 +438,14 @@ export default function Home({ initialResume, initialJobDescription, resumeId }:
             id: savedId,
             resume: updatedResume,
             jobDescription,
+            template,
             title: `${updatedResume.personal.name || "Untitled"} Resume`
           })
         });
         if (response.ok) {
           const result = await response.json();
           setSavedId(result.id);
+          setShowAccountSavePrompt(false);
         } else if (response.status !== 401) {
           const result = await response.json();
           throw new Error(result.error || "Could not sync confirmed skills to your account.");
@@ -514,6 +533,10 @@ export default function Home({ initialResume, initialJobDescription, resumeId }:
           confirmedAt: new Date().toISOString(),
           version
         }));
+        localStorage.setItem("forma-resume", JSON.stringify(confirmedResume));
+        localStorage.setItem("forma-jd", jobDescription);
+        localStorage.setItem("forma-template", template);
+        setShowAccountSavePrompt(true);
       }
       setPendingImport(null);
       setReviewingImport(false);
@@ -521,7 +544,7 @@ export default function Home({ initialResume, initialJobDescription, resumeId }:
       setImportStage("Master Profile confirmed");
       setNotice(pendingImport.persisted
         ? `Master Profile confirmed and saved as version ${version}. The original upload remains preserved.`
-        : "Master Profile confirmed in this browser. Sign in to preserve the original file and profile history in your account.");
+        : "Master Profile confirmed locally. Sign in to save the uploaded resume, edited resume, and chosen template to your account.");
     } catch (error) {
       setNotice(error instanceof Error ? error.message : "Could not confirm the extracted profile.");
     } finally {
@@ -544,19 +567,22 @@ export default function Home({ initialResume, initialJobDescription, resumeId }:
       const response = await fetch("/api/resumes", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ id: savedId, resume, jobDescription, title: `${resume.personal.name || "Untitled"} Resume` })
+        body: JSON.stringify({ id: savedId, resume, jobDescription, template, title: `${resume.personal.name || "Untitled"} Resume` })
       });
       if (response.ok) {
         const result = await response.json();
         setSavedId(result.id);
+        setShowAccountSavePrompt(false);
       } else if (response.status === 401) {
         setNotice("Saved on this device. Sign in to sync it to your dashboard.");
+        setShowAccountSavePrompt(true);
       } else {
         const result = await response.json();
         throw new Error(result.error || "Could not save your resume.");
       }
       localStorage.setItem("forma-resume", JSON.stringify(resume));
       localStorage.setItem("forma-jd", jobDescription);
+      localStorage.setItem("forma-template", template);
       const items = JSON.parse(localStorage.getItem("forma-history") ?? "[]") as { name: string; score: number; savedAt: string }[];
       const item = { name: resume.personal.name || "Untitled resume", score: ats.score, savedAt: new Date().toISOString() };
       localStorage.setItem("forma-history", JSON.stringify([item, ...items.filter((entry) => entry.name !== item.name)].slice(0, 5)));
@@ -566,7 +592,7 @@ export default function Home({ initialResume, initialJobDescription, resumeId }:
   async function downloadDocx() {
     setBusy("export");
     try {
-      const response = await fetch("/api/export/docx", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ resume, jobTitle: analysis?.jobTitle || jobDescription.split(/\r?\n/).find((line) => line.trim()) || "" }) });
+      const response = await fetch("/api/export/docx", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ resume, template, jobTitle: analysis?.jobTitle || jobDescription.split(/\r?\n/).find((line) => line.trim()) || "" }) });
       if (!response.ok) { const result = await response.json(); throw new Error(result.error); }
       const blob = await response.blob();
       const anchor = document.createElement("a");
@@ -629,7 +655,7 @@ export default function Home({ initialResume, initialJobDescription, resumeId }:
         <header className="border-b border-stone-200 bg-white">
           <div className="mx-auto flex max-w-[1440px] items-center justify-between px-6 py-4">
             <Link href="/" className="flex items-center gap-2.5 text-lg font-bold tracking-tight"><NarsawaLogo /></Link>
-            <div className="hidden items-center gap-3 text-xs text-muted md:flex"><a href="/dashboard" className="font-semibold hover:text-green">Dashboard</a><a href="/signin" className="rounded-full bg-lime/50 px-3 py-1.5 font-semibold text-green">Sign in</a><span className="grid h-8 w-8 place-items-center rounded-full bg-stone-100 font-bold text-ink">{resume.personal.name.charAt(0) || "Y"}</span></div>
+            <div className="hidden items-center gap-3 text-xs text-muted md:flex"><a href="/dashboard" className="font-semibold hover:text-green">Dashboard</a><a href={`/signin?callbackUrl=${encodeURIComponent("/")}`} className="rounded-full bg-lime/50 px-3 py-1.5 font-semibold text-green">Sign in</a><span className="grid h-8 w-8 place-items-center rounded-full bg-stone-100 font-bold text-ink">{resume.personal.name.charAt(0) || "Y"}</span></div>
           </div>
         </header>
         <section className="mx-auto max-w-[1440px] px-6 pb-5 pt-9">
@@ -920,20 +946,48 @@ export default function Home({ initialResume, initialJobDescription, resumeId }:
               </div>}
             </section>
             {notice && <div role="status" className="rounded-xl border border-amber-200 bg-amber-50 px-4 py-3 text-xs leading-5 text-amber-900">{notice}</div>}
+            {showAccountSavePrompt && <div className="rounded-xl border border-blue-200 bg-blue-50 px-4 py-3 text-xs leading-5 text-blue-950">
+              <p>Guest mode lets you upload and preview. Sign in to save your imported resume and selected template to your account.</p>
+              <Link href={`/signin?callbackUrl=${encodeURIComponent("/")}`} className="mt-2 inline-flex font-bold underline">Sign in to save resume and template</Link>
+            </div>}
           </div>
 
           <div className="min-w-0">
             <div className="mb-3 flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-stone-200 bg-white px-4 py-3 shadow-sm">
               <div className="flex items-center gap-2"><span className="grid h-8 w-8 place-items-center rounded-lg bg-[#eff6ed] text-green"><Gauge size={17} /></span><div><p className="text-xs font-bold">Live ATS check</p><p className="text-[10px] text-muted">Updates as you edit</p></div></div>
               <div className="flex items-center gap-2">
-                <label className="sr-only" htmlFor="template">Resume template</label><select id="template" value={template} onChange={(event) => setTemplate(event.target.value)} className="rounded-lg border border-stone-200 bg-white px-2.5 py-2 text-xs">
-                  {presets.map((preset) => <option key={preset.id} value={preset.id}>{preset.name}</option>)}
-                </select>
+                <button type="button" aria-expanded={showTemplateGallery} onClick={() => setShowTemplateGallery((open) => !open)} className="rounded-lg border border-stone-200 bg-white px-2.5 py-2 text-xs font-semibold hover:border-green">
+                  Templates ({resumeTemplates.length})
+                </button>
                 <label className="sr-only" htmlFor="paper">Paper size</label><select id="paper" value={paperSize} onChange={(event) => setPaperSize(event.target.value as "A4" | "Letter")} className="rounded-lg border border-stone-200 bg-white px-2.5 py-2 text-xs">
                   <option value="Letter">Letter</option><option value="A4">A4</option>
                 </select>
               </div>
             </div>
+            {showTemplateGallery && <section aria-label="Choose a resume template" className="mb-4 rounded-2xl border border-stone-200 bg-white p-4 shadow-card">
+              <div className="mb-3 flex items-start justify-between gap-3">
+                <div><p className="text-sm font-bold">Choose a professional template</p><p className="mt-1 text-[10px] leading-4 text-muted">40 single-column, text-first layouts. Your selected template is saved with the resume.</p></div>
+                <button type="button" aria-label="Close template gallery" onClick={() => setShowTemplateGallery(false)}><X size={15} /></button>
+              </div>
+              <div className="grid max-h-[360px] grid-cols-2 gap-2 overflow-y-auto pr-1 sm:grid-cols-3 lg:grid-cols-4">
+                {resumeTemplates.map((item) => {
+                  const selected = item.id === template;
+                  return <button key={item.id} type="button" aria-pressed={selected} onClick={() => chooseTemplate(item.id)}
+                    className={`rounded-xl border p-2 text-left transition hover:border-green ${selected ? "border-green bg-green/5 ring-1 ring-green" : "border-stone-200 bg-white"}`}>
+                    <span aria-hidden="true" className="block h-[72px] rounded border border-stone-200 bg-white p-2">
+                      <span className="block h-1.5 w-1/2 rounded" style={{ backgroundColor: item.accent }} />
+                      <span className="mt-2 block h-px w-full bg-stone-300" />
+                      <span className="mt-2 block h-1 w-2/3 rounded bg-stone-300" />
+                      <span className="mt-1.5 block h-1 w-full rounded bg-stone-200" />
+                      <span className="mt-1.5 block h-1 w-4/5 rounded bg-stone-200" />
+                      <span className="mt-2 block h-px w-full bg-stone-300" />
+                    </span>
+                    <span className="mt-2 block text-[10px] font-bold">{item.name}</span>
+                    <span className="mt-0.5 block truncate text-[9px] text-muted">{item.note}</span>
+                  </button>;
+                })}
+              </div>
+            </section>}
             <div className="grid grid-cols-1 gap-4 2xl:grid-cols-[minmax(0,1fr)_230px]">
               <div className="min-w-0 overflow-auto rounded-2xl border border-stone-200 bg-[#e9ece8] p-4 sm:p-6">
                 <div className="mb-3 flex items-center justify-between text-[10px] font-semibold uppercase tracking-wider text-muted"><span>Live preview · {paperSize}</span><span className="flex items-center gap-1"><span className="h-1.5 w-1.5 rounded-full bg-green" /> Preview updates as you edit</span></div>
@@ -1054,7 +1108,7 @@ export default function Home({ initialResume, initialJobDescription, resumeId }:
           </section>
         </div>}
       </div>
-      <div className="print-only hidden"><ResumePreview resume={resume} template="classic" /></div>
+      <div className="print-only hidden"><ResumePreview resume={resume} template={template} /></div>
     </main>
   );
 }

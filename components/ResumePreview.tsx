@@ -1,8 +1,10 @@
 "use client";
 
 import type { Resume } from "@/lib/resume";
+import { getResumeTemplate } from "@/lib/resume-templates";
 
 export default function ResumePreview({ resume, template = "classic" }: { resume: Resume; template?: string }) {
+  const selectedTemplate = getResumeTemplate(template);
   const skillGroups = Object.entries(resume.skills)
     .map(([category, entries]) => ({
       category: category.replace(/([A-Z])/g, " $1").replace(/^./, (letter) => letter.toUpperCase()),
@@ -10,7 +12,7 @@ export default function ResumePreview({ resume, template = "classic" }: { resume
     }))
     .filter((group) => group.skills.length > 0);
   return (
-    <article className={`resume-paper template-${template} mx-auto min-h-[900px] max-w-[760px] p-10 shadow-card`}>
+    <article className={`resume-paper template-family-${selectedTemplate.family} template-palette-${selectedTemplate.palette} mx-auto min-h-[900px] max-w-[760px] p-10 shadow-card`}>
       <header className="border-b border-stone-200 pb-4">
         <h1>{resume.personal.name || "Your Name"}</h1>
         <p className="mt-2 text-[10px] text-stone-600">

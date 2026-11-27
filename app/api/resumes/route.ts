@@ -5,6 +5,7 @@ import { analyzeATS } from "@/lib/ats";
 import { authOptions } from "@/lib/auth";
 import { prisma } from "@/lib/prisma";
 import { ResumeSchema } from "@/lib/resume";
+import { getResumeTemplate } from "@/lib/resume-templates";
 
 async function authenticatedUser() {
   const session = await getServerSession(authOptions);
@@ -39,10 +40,12 @@ export async function POST(request: Request) {
   const title = typeof body?.title === "string" && body.title.trim()
     ? body.title.trim()
     : `${parsed.data.personal.name || "Untitled"} Resume`;
+  const template = getResumeTemplate(typeof body?.template === "string" ? body.template : undefined).id;
   const id = typeof body?.id === "string" ? body.id : "";
   const existing = id ? await prisma.resume.findFirst({ where: { id, userId: user.id } }) : null;
   const values = {
     title,
+    template,
     jobDescription: jobDescription || null,
     data: { ...parsed.data, atsScore: ats.score, matchedKeywords: ats.matchedKeywords, missingKeywords: ats.missingKeywords } as Prisma.InputJsonValue,
     atsScore: ats.score
@@ -56,5 +59,5 @@ export async function POST(request: Request) {
       data: { title: title.replace(/\s+Resume$/, ""), content: jobDescription, userId: user.id }
     });
   }
-  return NextResponse.json({ id: resume.id, title: resume.title, atsScore: resume.atsScore });
+  return NextResponse.json({ id: resume.id, title: resume.title, atsScore: resume.atsScore, template: resume.template });
 }
