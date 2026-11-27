@@ -22,6 +22,8 @@ Use Node.js 22 for local development. With nvm-windows, run `nvm install 22` and
 4. Start the app: `npm run dev`
 5. Visit `http://localhost:3000`. Start a blank resume with **Create my resume**, or open the Alex Morgan demo from **Edit this sample**.
 
+Users can register with email and password. Password reset links require `RESEND_API_KEY` and `EMAIL_FROM`; password hashes use Node.js scrypt and reset tokens are stored as SHA-256 digests with a 30-minute expiry. Google sign-in additionally requires the Google OAuth variables. Changing NextAuth sessions to JWT for credential sign-in requires existing sessions to sign in again after deployment. The Vercel project currently has no Resend credentials, so production password-reset email must be configured before that flow can send mail.
+
 The demo Job Description is available via **Use sample**. The matching sample data is in `public/samples/`.
 
 ## Database seed

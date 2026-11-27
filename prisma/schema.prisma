@@ -8,17 +8,30 @@ datasource db {
 }
 
 model User {
-  id              String           @id @default(cuid())
-  name            String?
-  email           String           @unique
-  emailVerified   DateTime?
-  image           String?
-  createdAt       DateTime         @default(now())
-  resumes         Resume[]
-  jobDescriptions JobDescription[]
-  masterProfiles  MasterProfile[]
-  accounts        Account[]
-  sessions        Session[]
+  id                  String               @id @default(cuid())
+  name                String?
+  email               String               @unique
+  passwordHash        String?
+  emailVerified       DateTime?
+  image               String?
+  createdAt           DateTime             @default(now())
+  resumes             Resume[]
+  jobDescriptions     JobDescription[]
+  masterProfiles      MasterProfile[]
+  passwordResetTokens PasswordResetToken[]
+  accounts            Account[]
+  sessions            Session[]
+}
+
+model PasswordResetToken {
+  id        String   @id @default(cuid())
+  tokenHash String   @unique
+  userId    String
+  user      User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  expiresAt DateTime
+  createdAt DateTime @default(now())
+
+  @@index([userId, expiresAt])
 }
 
 model Account {

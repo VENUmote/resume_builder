@@ -5,6 +5,7 @@ import { getServerSession } from "next-auth";
 import { authOptions } from "@/lib/auth";
 import { prisma } from "@/lib/prisma";
 import NarsawaLogo from "@/components/NarsawaLogo";
+import SignOutButton from "@/components/SignOutButton";
 
 export const dynamic = "force-dynamic";
 
@@ -80,6 +81,7 @@ export default async function DashboardPage() {
             <span className="hidden max-w-56 truncate text-xs text-muted sm:inline">
               {session.user.name || session.user.email}
             </span>
+            <SignOutButton />
             <Link href="/builder/new" className="narsawa-button narsawa-button-small">
               <Plus size={15} aria-hidden="true" />
               New resume

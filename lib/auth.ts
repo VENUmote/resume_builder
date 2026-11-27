@@ -1,10 +1,29 @@
 import type { NextAuthOptions } from "next-auth";
 import type { EmailConfig, SendVerificationRequestParams } from "next-auth/providers/email";
+import CredentialsProvider from "next-auth/providers/credentials";
 import GoogleProvider from "next-auth/providers/google";
 import { PrismaAdapter } from "@next-auth/prisma-adapter";
 import { prisma } from "@/lib/prisma";
+import { verifyPassword } from "@/lib/password";
 
 const providers: NextAuthOptions["providers"] = [];
+
+providers.push(CredentialsProvider({
+  name: "Email and password",
+  credentials: {
+    email: { label: "Email address", type: "email" },
+    password: { label: "Password", type: "password" }
+  },
+  async authorize(credentials) {
+    const email = credentials?.email?.trim().toLowerCase();
+    const password = credentials?.password;
+    if (!email || !password) return null;
+
+    const user = await prisma.user.findUnique({ where: { email } });
+    if (!user?.passwordHash || !(await verifyPassword(password, user.passwordHash))) return null;
+    return { id: user.id, name: user.name, email: user.email, image: user.image };
+  }
+}));
 
 async function sendMagicLink({ identifier, url }: SendVerificationRequestParams) {
   const apiKey = process.env.RESEND_API_KEY;
@@ -62,6 +81,16 @@ if (process.env.RESEND_API_KEY && process.env.EMAIL_FROM) {
 export const authOptions: NextAuthOptions = {
   adapter: PrismaAdapter(prisma),
   providers,
-  session: { strategy: "database" },
-  pages: { signIn: "/signin" }
+  session: { strategy: "jwt" },
+  pages: { signIn: "/signin" },
+  callbacks: {
+    async jwt({ token, user }) {
+      if (user) token.sub = user.id;
+      return token;
+    },
+    async session({ session, token }) {
+      if (session.user && token.sub) session.user.id = token.sub;
+      return session;
+    }
+  }
 };
