@@ -6,11 +6,13 @@ A Next.js 15 App Router resume builder with a premium dark NARSAWA brand experie
 
 ## Requirements
 
-- Node.js 20+
+- Node.js 22.x (LTS; pinned in `.nvmrc` and `package.json`)
 - npm
 - PostgreSQL (required for account authentication and saved resumes)
 - An OpenAI API key (optional; required for AI tailoring)
 - A Resend API key and verified sender address (optional; required for email magic links)
+
+Use Node.js 22 for local development. With nvm-windows, run `nvm install 22` and `nvm use 22`; verify with `node --version`.
 
 ## Local setup
 
@@ -62,6 +64,8 @@ npm run build
 
 - Production: https://narsawa-ai-resume-builder.vercel.app
 - Source: https://github.com/VENUmote/resume_builder
-- The Vercel project is connected to the `main` branch and uses Prisma Postgres. The current Prisma schema has been applied to the production database with `npx prisma db push`.
+- The Vercel project uses Node.js 22.x and is connected to the `main` branch. Pushes to `main` deploy to production; pull requests receive Vercel preview deployments.
+- GitHub Actions runs `.github/workflows/ci.yml` for pull requests and pushes to `main`, checking dependencies, TypeScript, tests, and the production build on Node.js 22.
+- The Vercel project uses Prisma Postgres. The current Prisma schema has been applied to the production database with `npx prisma db push`.
 - Configure `OPENAI_API_KEY` to enable optional AI features. Google OAuth and email magic-link sign-in also require the corresponding Google or Resend credentials; guest editing and browser-local drafts work without them.
 - For local database changes, update the Prisma schema and run `npx prisma db push` against the intended database. Never commit `.env`, `.env.local`, or provider credentials.
