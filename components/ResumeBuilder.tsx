@@ -76,17 +76,59 @@ const sectionLabels: Record<ResumeTemplate["sectionOrder"][number], string> = {
   customSections: "Additional Sections"
 };
 
-function TemplateThumbnail({ template }: { template: ResumeTemplate }) {
-  return <div
-    aria-label={`${template.name} sample layout`}
-    className={`resume-paper template-family-${template.layout} template-layout-${template.layout} template-palette-${template.palette} template-thumbnail`}
-  >
-    <header><h1>Sample Candidate</h1><p>sample@example.com | Sample City</p></header>
-    {template.sectionOrder.slice(0, 3).map((section) => <section key={section}>
-      <h2>{sectionLabels[section]}</h2>
-      <p>Illustrative resume content for this section.</p>
-      <p>Action-focused sample detail and relevant context.</p>
-    </section>)}
+function TemplateThumbnail({ template, resume }: { template: ResumeTemplate; resume: Resume }) {
+  const skills = Object.entries(resume.skills)
+    .map(([category, items]) => `${category.replace(/([A-Z])/g, " $1")}: ${items.join(", ")}`)
+    .filter((line) => !line.endsWith(": "));
+  const previewSections = template.sectionOrder.flatMap<{
+    section: ResumeTemplate["sectionOrder"][number];
+    heading?: string;
+    lines: string[];
+  }>((section) => {
+    if (section === "summary" && resume.summary) return [{ section, lines: [resume.summary] }];
+    if (section === "experience" && resume.experience.length) {
+      const item = resume.experience[0];
+      return [{ section, lines: [`${item.role}${item.company ? ` | ${item.company}` : ""}`, ...item.bullets.slice(0, 1)] }];
+    }
+    if (section === "internships" && resume.internships.length) {
+      const item = resume.internships[0];
+      return [{ section, lines: [`${item.position}${item.organization ? ` | ${item.organization}` : ""}`, ...item.responsibilities.slice(0, 1)] }];
+    }
+    if (section === "skills" && skills.length) return [{ section, lines: skills.slice(0, 2) }];
+    if (section === "projects" && resume.projects.length) {
+      const item = resume.projects[0];
+      return [{ section, lines: [`${item.name}${item.tech ? ` | ${item.tech}` : ""}`, item.description].filter(Boolean) }];
+    }
+    if (section === "education" && resume.education.length) {
+      const item = resume.education[0];
+      return [{ section, lines: [`${item.degree} ${item.field}`.trim(), `${item.institution}${item.year ? ` | ${item.year}` : ""}`].filter(Boolean) }];
+    }
+    if (section === "certifications" && resume.certifications.length) return [{ section, lines: resume.certifications.slice(0, 2).map((item) => item.name) }];
+    if (section === "achievements" && resume.achievements.length) return [{ section, lines: resume.achievements.slice(0, 2) }];
+    if (section === "awards" && resume.awards.length) return [{ section, lines: resume.awards.slice(0, 2) }];
+    if (section === "publications" && resume.publications.length) return [{ section, lines: resume.publications.slice(0, 2) }];
+    if (section === "languages" && resume.languages.length) return [{ section, lines: [resume.languages.join(", ")] }];
+    if (section === "volunteerExperience" && resume.volunteerExperience.length) return [{ section, lines: resume.volunteerExperience.slice(0, 2) }];
+    if (section === "leadership" && resume.leadership.length) return [{ section, lines: resume.leadership.slice(0, 2) }];
+    if (section === "additionalInformation" && resume.additionalInformation.length) return [{ section, lines: resume.additionalInformation.slice(0, 2) }];
+    if (section === "customSections" && resume.customSections.length) {
+      return resume.customSections.slice(0, 2).map((item) => ({ section, heading: item.heading, lines: item.content.slice(0, 2) }));
+    }
+    return [];
+  }).slice(0, 3);
+
+  return <div aria-label={`${template.name} live resume preview`} className="template-thumbnail">
+    <div className={`template-thumbnail-paper resume-paper template-family-${template.layout} template-layout-${template.layout} template-palette-${template.palette}`}>
+      <header><h1>{resume.personal.name || "Your name"}</h1>
+        <p>{[resume.personal.email, resume.personal.phone, resume.personal.location].filter(Boolean).join(" | ") || "Your contact details"}</p>
+      </header>
+      {previewSections.length
+        ? previewSections.map(({ section, heading, lines }) => <section key={`${section}-${heading ?? ""}`}>
+          <h2>{heading || sectionLabels[section]}</h2>
+          <ul>{lines.map((line, index) => <li key={`${line}-${index}`}>{line}</li>)}</ul>
+        </section>)
+        : <section><h2>Resume preview</h2><p>Your verified resume details will appear in this layout.</p></section>}
+    </div>
   </div>;
 }
 
@@ -240,6 +282,7 @@ export default function Home({ initialResume, initialJobDescription, resumeId, i
   const [generatedVariants, setGeneratedVariants] = useState<GeneratedVariant[]>([]);
   const [activeVariantId, setActiveVariantId] = useState("");
   const [isEditingGeneratedVersion, setIsEditingGeneratedVersion] = useState(false);
+  const [autoUpgradeRevision, setAutoUpgradeRevision] = useState(0);
   const [sourceAtsScore, setSourceAtsScore] = useState<number | null>(null);
   const [template, setTemplate] = useState(() => getResumeTemplate(initialTemplate).id);
   const [showTemplateGallery, setShowTemplateGallery] = useState(false);
@@ -267,6 +310,7 @@ export default function Home({ initialResume, initialJobDescription, resumeId, i
   const [editingMode, setEditingMode] = useState<EditingMode>("manual");
   const [aiBaselineResume, setAiBaselineResume] = useState<Resume | null>(null);
   const [pendingAIResume, setPendingAIResume] = useState<Resume | null>(null);
+  const [optimizationSource, setOptimizationSource] = useState<"ai" | "rules" | null>(null);
   const [aiFieldDecisions, setAIFieldDecisions] = useState<Partial<Record<AIEditableField, "applied" | "rejected">>>({});
   const [aiFieldDrafts, setAIFieldDrafts] = useState<Partial<Record<AIEditableField, string>>>({});
   const [editingAIField, setEditingAIField] = useState<AIEditableField | null>(null);
@@ -278,6 +322,7 @@ export default function Home({ initialResume, initialJobDescription, resumeId, i
   const undoHistory = useRef<Resume[]>([]);
   const redoHistory = useRef<Resume[]>([]);
   const resumeHistoryCurrent = useRef(resume);
+  const autoUpgradeStartedRevision = useRef(0);
   const [, setHistoryRevision] = useState(0);
 
   useEffect(() => {
@@ -506,7 +551,9 @@ export default function Home({ initialResume, initialJobDescription, resumeId, i
       setAIFieldDrafts({});
       setEditingAIField(null);
       setEditingMode("auto");
-      setNotice("Review the original and suggested content below. Nothing changes in the resume until you apply a suggestion.");
+      const source = data.optimizationSource === "ai" ? "ai" : "rules";
+      setOptimizationSource(source);
+      setNotice(data.optimizationWarning || "Review the original and suggested content below. Nothing changes in the resume until you apply a suggestion.");
     } catch (error) {
       setNotice(error instanceof Error ? error.message : "Could not generate an AI edit.");
     } finally {
@@ -869,6 +916,18 @@ export default function Home({ initialResume, initialJobDescription, resumeId, i
     resume.personal.name || resume.summary || resume.experience.length || resume.education.length ||
     resume.projects.length || Object.values(resume.skills).some((skills) => skills.length)
   );
+  useEffect(() => {
+    if (
+      !autoUpgradeRevision ||
+      autoUpgradeStartedRevision.current === autoUpgradeRevision ||
+      !analysis ||
+      !hasResumeDetails ||
+      reviewingImport ||
+      busy
+    ) return;
+    autoUpgradeStartedRevision.current = autoUpgradeRevision;
+    void generateResumeVariants();
+  }, [analysis, autoUpgradeRevision, busy, hasResumeDetails, reviewingImport]);
   const aiFieldChanges = useMemo(() => {
     if (!pendingAIResume || !aiBaselineResume) return [];
     return aiEditableFields
@@ -915,6 +974,7 @@ export default function Home({ initialResume, initialJobDescription, resumeId, i
       const data = await response.json();
       if (!response.ok) throw new Error(data.error);
       setAnalysis(data);
+      setAutoUpgradeRevision((revision) => revision + 1);
       setGeneratedVariants([]);
       setActiveVariantId("");
       setSourceAtsScore(null);
@@ -933,7 +993,9 @@ export default function Home({ initialResume, initialJobDescription, resumeId, i
           .map((requirement: JDRequirement) => ({ keyword: requirement.keyword, category: requirement.category }));
         setResume((current) => addVerifiedRequirements(current, supportedSkills));
       }
-      setNotice(data.analysisWarning || "");
+      setNotice(data.analysisWarning || (hasResumeDetails
+        ? "Job description analyzed. Preparing a factual, ATS-focused resume upgrade for your review."
+        : "Job description analyzed. Add or upload your resume to prepare an automatic upgrade."));
     } catch (error) { setNotice(error instanceof Error ? error.message : "Could not analyze the job description."); }
     finally { setBusy(""); }
   }
@@ -1218,6 +1280,7 @@ export default function Home({ initialResume, initialJobDescription, resumeId, i
       setReviewingImport(false);
       setResumeBeforeImport(null);
       setImportStage("Master Profile confirmed");
+      setAutoUpgradeRevision((revision) => revision + 1);
       setNotice(pendingImport.persisted
         ? `Master Profile confirmed and saved as version ${version}. The original upload remains preserved.`
         : "Master Profile confirmed locally. Sign in to save the uploaded resume, edited resume, and chosen template to your account.");
@@ -1255,6 +1318,8 @@ export default function Home({ initialResume, initialJobDescription, resumeId, i
       setAIFieldDrafts({});
       setEditingAIField(null);
       setEditingMode("auto");
+      const source = data.optimizationSource === "ai" ? "ai" : "rules";
+      setOptimizationSource(source);
       const variants: GeneratedVariant[] = data.variants.map((variant: {
         templateId: string;
         name: string;
@@ -1283,7 +1348,7 @@ export default function Home({ initialResume, initialJobDescription, resumeId, i
       setSavedId(undefined);
       try {
         persistVariantDraft(variants, tailoredResume.data, jobDescription, variants[0].templateId, originalAtsScore);
-        setNotice("Four role-matched versions are ready. Review the AI changes below; your current resume remains unchanged until you apply a suggestion or select a version.");
+        setNotice(data.optimizationWarning || "Four role-matched versions are ready. Review the suggested changes below; your current resume remains unchanged until you apply a suggestion or select a version.");
       } catch (error) {
         console.error("Could not save generated variants on this device", error);
         setNotice("Versions were generated, but this browser could not save the local draft. Keep this page open or sign in before leaving.");
@@ -1530,8 +1595,8 @@ export default function Home({ initialResume, initialJobDescription, resumeId, i
                   const selected = item.id === template;
                   const recommendationScore = getTemplateRecommendationScore(item, recommendationContext);
                   const recommended = Boolean(recommendationContext.trim()) && recommendationScore > 0.1;
-                  return <article key={item.id} className={`rounded-xl border p-3 ${selected ? "border-green ring-1 ring-green" : "border-stone-200"}`}>
-                    <TemplateThumbnail template={item} />
+                  return <article key={item.id} className={`template-choice-card rounded-xl border p-3 ${selected ? "border-green ring-1 ring-green" : "border-stone-200"}`}>
+                    <TemplateThumbnail template={item} resume={resume} />
                     <div className="mt-2 flex flex-wrap gap-1">
                       <span className="rounded-full bg-green/10 px-2 py-0.5 text-[9px] font-semibold text-green">{item.atsCompatibility}</span>
                       <span className="rounded-full bg-stone-100 px-2 py-0.5 text-[9px] text-muted">{item.recommendedLength}</span>
@@ -1610,10 +1675,11 @@ export default function Home({ initialResume, initialJobDescription, resumeId, i
                     {busy === "save-jd" ? "Saving…" : "Save JD"}
                   </button>
                   <button disabled={busy === "analyze" || busy === "jd-upload"} onClick={analyzeJD} className="rounded-lg bg-green px-3.5 py-2 text-xs font-semibold text-white hover:bg-[#1d6549] disabled:opacity-60">
-                    {busy === "analyze" ? <LoaderCircle className="inline animate-spin" size={14} /> : <Sparkles className="mr-1 inline" size={13} />} Analyze Job Description
+                    {busy === "analyze" ? <LoaderCircle className="inline animate-spin" size={14} /> : <Sparkles className="mr-1 inline" size={13} />} Analyze & auto-upgrade
                   </button>
                 </div>
               </div>
+              <p className="mt-2 text-[10px] leading-4 text-muted">Once analyzed, a resume-based, factual upgrade starts automatically. You review every AI change before applying it.</p>
               {analysis && <div className="mt-4 rounded-xl bg-[#f5f8f2] p-3.5">
                 <div className="flex justify-between gap-2 text-xs">
                   <div>
@@ -1665,13 +1731,14 @@ export default function Home({ initialResume, initialJobDescription, resumeId, i
                   </p>}
                 </div>
                 <div className="mt-4 rounded-lg border border-green/20 bg-white p-3">
-                  <p className="text-[11px] font-bold">Build tailored resume versions</p>
-                  <p className="mt-1 text-[10px] leading-4 text-muted">Generate four role-matched ATS-safe layouts from the same candidate facts, then compare their calculated ATS results.</p>
+                  <p className="text-[11px] font-bold">Automatic JD upgrade</p>
+                  <p className="mt-1 text-[10px] leading-4 text-muted">A JD-tailored proposal and four real resume previews are generated automatically. Existing evidence is aligned; missing skills stay in the confirmation list and are never invented.</p>
+                  {busy === "variants" && <p className="mt-2 flex items-center gap-1.5 text-[10px] font-semibold text-green" role="status"><LoaderCircle className="animate-spin" size={12} /> Matching your resume to this job description…</p>}
                   <button type="button" onClick={() => void generateResumeVariants()}
                     disabled={busy === "variants" || !hasResumeDetails || reviewingImport}
                     className="mt-3 flex w-full items-center justify-center rounded-lg bg-green px-3 py-2.5 text-[11px] font-semibold text-white hover:bg-[#1d6549] disabled:cursor-not-allowed disabled:opacity-50">
                     {busy === "variants" ? <LoaderCircle className="mr-1.5 animate-spin" size={13} /> : <Sparkles className="mr-1.5" size={13} />}
-                    {busy === "variants" ? "Generating versions…" : "Generate 4 tailored versions"}
+                    {busy === "variants" ? "Preparing your upgrade…" : generatedVariants.length ? "Regenerate tailored options" : "Retry automatic upgrade"}
                   </button>
                 </div>
               </div>}
@@ -1761,7 +1828,7 @@ export default function Home({ initialResume, initialJobDescription, resumeId, i
               </section>
               {editingMode === "auto" && <section className="mt-3 rounded-xl border border-green/20 bg-[#f7faf4] p-3" aria-label="AI Auto-Edit">
                 <div className="flex flex-wrap items-center justify-between gap-2">
-                  <div><p className="text-xs font-bold">AI Auto-Edit Resume</p><p className="mt-1 text-[10px] text-muted">Produces a reviewable proposal using your resume and job description.</p></div>
+                  <div><p className="text-xs font-bold">{optimizationSource === "rules" ? "Automatic Resume Upgrade" : "AI Auto-Edit Resume"}</p><p className="mt-1 text-[10px] text-muted">Produces a reviewable proposal using your resume and job description.</p></div>
                   <button type="button" onClick={() => void generateAIAutoEdit()} disabled={busy === "ai-edit" || busy === "variants"}
                     className="rounded-lg bg-green px-3 py-2 text-[10px] font-semibold text-white disabled:opacity-50">
                     {busy === "ai-edit" ? "Preparing suggestions…" : pendingAIResume ? "Regenerate suggestions" : "Optimize my resume"}
@@ -1781,7 +1848,7 @@ export default function Home({ initialResume, initialJobDescription, resumeId, i
                         </div>
                         <div className="mt-2 grid gap-2 md:grid-cols-2">
                           <div><p className="mb-1 text-[9px] font-semibold text-rose-700">Original</p><pre className="max-h-36 overflow-auto whitespace-pre-wrap rounded-md bg-rose-50 p-2 text-[9px] leading-4">{formatAIField(original)}</pre></div>
-                          <div><p className="mb-1 text-[9px] font-semibold text-green">AI suggestion</p>
+                          <div><p className="mb-1 text-[9px] font-semibold text-green">{optimizationSource === "rules" ? "Automatic suggestion" : "AI suggestion"}</p>
                             {editingAIField === field
                               ? <textarea aria-label={`Edit AI suggestion for ${aiEditableFieldLabels[field]}`} value={proposedText} onChange={(event) => setAIFieldDrafts((current) => ({ ...current, [field]: event.target.value }))} className="min-h-28 w-full rounded-md border border-green/30 p-2 font-mono text-[9px] leading-4" />
                               : <pre className="max-h-36 overflow-auto whitespace-pre-wrap rounded-md bg-green/5 p-2 text-[9px] leading-4">{proposedText}</pre>}
@@ -1964,8 +2031,8 @@ export default function Home({ initialResume, initialJobDescription, resumeId, i
                 const itemATS = analyzeATS(itemResume, jobDescription);
                 const itemTemplate = getResumeTemplate(variant.templateId);
                 const selected = variant.templateId === activeVariantId;
-                return <article key={variant.templateId} className={`rounded-xl border p-3 ${selected ? "border-green ring-1 ring-green" : "border-stone-200"}`}>
-                  <TemplateThumbnail template={itemTemplate} />
+                return <article key={variant.templateId} className={`template-choice-card rounded-xl border p-3 ${selected ? "border-green ring-1 ring-green" : "border-stone-200"}`}>
+                  <TemplateThumbnail template={itemTemplate} resume={itemResume} />
                   <div className="mt-3 flex items-start justify-between gap-2">
                     <div><p className="text-xs font-bold">{index + 1}. {variant.name}</p><p className="mt-1 text-[10px] text-muted">{variant.category} · {variant.careerLevel}</p></div>
                     <span className="rounded-lg bg-green/10 px-2 py-1 text-xs font-bold text-green">{itemATS.score} ATS</span>
@@ -2044,11 +2111,12 @@ export default function Home({ initialResume, initialJobDescription, resumeId, i
               </div>
               <aside className="space-y-4">
                 <section className="rounded-2xl border border-stone-200 bg-white p-4 shadow-card">
-                  <div className="flex items-start justify-between"><div><p className="text-xs font-bold">ATS readiness</p><p className="mt-1 text-[10px] text-muted">A helpful guide, not a guarantee</p></div><CircleHelp size={15} className="text-muted" /></div>
+                  <div className="flex items-start justify-between"><div><p className="text-xs font-bold">ATS readiness</p><p className="mt-1 text-[10px] text-muted">Evidence-based estimate, not a guarantee</p></div><CircleHelp size={15} className="text-muted" /></div>
                   <div className="my-4 flex items-center gap-3">
                     <div className={`text-4xl font-bold tracking-tight ${percentColor}`}>{ats.score}<span className="text-base">%</span></div>
                     <div className="h-2 flex-1 overflow-hidden rounded-full bg-stone-100"><div className={`h-full rounded-full ${ats.score >= 80 ? "bg-green" : ats.score >= 60 ? "bg-amber-400" : "bg-rose-400"}`} style={{ width: `${ats.score}%` }} /></div>
                   </div>
+                  <p className="mb-3 text-[10px] leading-4 text-muted">Scores are calculated from the resume and this JD; they are never forced to 100. Add a recommended skill only after confirming it is genuinely yours.</p>
                   <div className="space-y-2.5">{ats.categories.map((category) => <div key={category.name}>
                     <div className="flex justify-between text-[10px]"><span className="text-muted">{category.name}</span><span className="font-bold">{category.score}<span className="font-normal text-muted">/{category.max}</span></span></div>
                     <div className="mt-1 h-1 overflow-hidden rounded-full bg-stone-100"><div className="h-full rounded-full bg-green/70" style={{ width: `${category.score / category.max * 100}%` }} /></div>
@@ -2065,7 +2133,7 @@ export default function Home({ initialResume, initialJobDescription, resumeId, i
                     return <div key={item.keyword} className="flex items-center justify-between gap-2 text-[10px]"><span className="truncate">{item.keyword}</span><span className={`shrink-0 rounded px-1.5 py-0.5 ${style}`}>{label}</span></div>;
                   })}</div> : <p className="mt-3 text-[10px] leading-4 text-muted">Paste a job description to see relevant terms here.</p>}
                   {ats.missingKeywords.length > 0 && <button onClick={() => void generateResumeVariants()} disabled={!analysis || !jobDescription.trim() || busy === "variants" || !hasResumeDetails || reviewingImport} className="mt-4 flex w-full items-center justify-center rounded-xl bg-ink px-3 py-2.5 text-[11px] font-semibold text-white hover:bg-green disabled:cursor-not-allowed disabled:opacity-50">
-                    {busy === "variants" ? <LoaderCircle className="mr-1.5 animate-spin" size={13} /> : <Sparkles className="mr-1.5" size={13} />} Generate tailored versions
+                    {busy === "variants" ? <LoaderCircle className="mr-1.5 animate-spin" size={13} /> : <Sparkles className="mr-1.5" size={13} />} Run JD auto-upgrade
                   </button>}
                 </section>
                 {questionMatches.length > 0 && <section className="rounded-2xl border border-stone-200 bg-white p-4 shadow-card">

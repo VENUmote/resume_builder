@@ -1,15 +1,12 @@
 import { NextResponse } from "next/server";
 import { ResumeSchema } from "@/lib/resume";
 import { analyzeResumeVariants, recommendResumeVariants } from "@/lib/resume-variants";
-import { tailorResumeWithAI } from "@/lib/resume-tailoring";
+import { tailorResumeWithAI, tailorResumeWithRules } from "@/lib/resume-tailoring";
 
 export const runtime = "nodejs";
 export const maxDuration = 60;
 
 export async function POST(request: Request) {
-  if (!process.env.OPENAI_API_KEY) {
-    return NextResponse.json({ error: "AI resume generation is unavailable until OPENAI_API_KEY is configured." }, { status: 503 });
-  }
   const body = await request.json().catch(() => null);
   const parsedResume = ResumeSchema.safeParse(body?.resume);
   const jobDescription = typeof body?.jobDescription === "string" ? body.jobDescription.trim() : "";
@@ -26,7 +23,22 @@ export async function POST(request: Request) {
   }
 
   try {
-    const tailoredResume = await tailorResumeWithAI(parsedResume.data, jobDescription);
+    let tailoredResume = parsedResume.data;
+    let optimizationSource: "ai" | "rules" = "rules";
+    let optimizationWarning = "AI tailoring is not configured. Existing verified JD skills and relevant projects were prioritized; unsupported skills and claims were not added.";
+    if (process.env.OPENAI_API_KEY) {
+      try {
+        tailoredResume = await tailorResumeWithAI(parsedResume.data, jobDescription);
+        optimizationSource = "ai";
+        optimizationWarning = "";
+      } catch (error) {
+        console.error("AI resume tailoring failed; using factual rule-based optimization", error);
+        tailoredResume = tailorResumeWithRules(parsedResume.data, jobDescription);
+        optimizationWarning = "AI tailoring could not complete. Built-in optimization prioritized only resume-evidenced skills and relevant projects; unsupported claims were not added.";
+      }
+    } else {
+      tailoredResume = tailorResumeWithRules(parsedResume.data, jobDescription);
+    }
     const templates = recommendResumeVariants(tailoredResume, jobTitle, jobDescription, count);
     const variants = analyzeResumeVariants(tailoredResume, jobDescription, templates);
     const ats = variants[0]?.ats;
@@ -35,6 +47,8 @@ export async function POST(request: Request) {
       : tailoredResume;
     return NextResponse.json({
       resume,
+      optimizationSource,
+      optimizationWarning,
       variants: variants.map(({ template, recommendationReason, ats: analysis }) => ({
         templateId: template.id,
         name: template.name,

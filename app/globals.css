@@ -42,12 +42,14 @@ button { cursor: pointer; }
 .template-palette-burgundy { --resume-accent: #881337 !important; }
 .template-palette-grey { --resume-accent: #4b5563 !important; }
 .resume-paper[class*="template-family-"] h2 { color: var(--resume-accent); }
-.template-thumbnail { min-height: 132px; height: 132px; overflow: hidden; padding: 9px !important; }
-.template-thumbnail header { padding-bottom: 4px; }
-.template-thumbnail h1 { font-size: 7px; line-height: 1.15; }
-.template-thumbnail h2 { margin: 4px 0 2px; padding-bottom: 1px; font-size: 5px; letter-spacing: .04em; }
-.template-thumbnail p, .template-thumbnail li { margin: 1px 0; font-size: 4px; line-height: 1.2; }
-.template-thumbnail section { margin-top: 3px; }
+.template-choice-card { transition: transform .24s ease, box-shadow .24s ease, border-color .24s ease; }
+.template-choice-card:hover { transform: translateY(-3px); box-shadow: 0 15px 34px rgba(0,0,0,.2); }
+.template-thumbnail { position: relative; height: 204px; overflow: hidden; isolation: isolate; border: 1px solid #dfe5e1; border-radius: 12px; background: linear-gradient(145deg, #f8faf8, #e8efeb); }
+.template-thumbnail::after { position: absolute; z-index: 1; inset: 0; background: linear-gradient(112deg, transparent 30%, rgba(255,255,255,.44) 48%, transparent 66%); content: ""; opacity: 0; pointer-events: none; transform: translateX(-35%); transition: opacity .25s ease, transform .55s ease; }
+.template-thumbnail:hover::after { opacity: 1; transform: translateX(35%); }
+.template-thumbnail-paper { position: absolute; top: 10px; left: 50%; width: 760px; min-height: 900px; margin-left: -380px; transform: scale(.35); transform-origin: top center; animation: template-document-enter .42s ease-out both; transition: transform .35s cubic-bezier(.2,.8,.2,1); }
+.template-thumbnail:hover .template-thumbnail-paper { transform: scale(.38); }
+.template-thumbnail-paper .resume-paper { min-height: 900px; }
 
 .narsawa-logo { display: inline-flex; align-items: center; gap: 9px; color: #f8fafc; white-space: nowrap; }
 .narsawa-logo-mark { width: 38px; height: 32px; overflow: visible; filter: drop-shadow(0 0 8px rgba(34, 211, 238, .24)); }
@@ -243,6 +245,7 @@ button { cursor: pointer; }
 @keyframes narsawa-float { from { transform: translate3d(0, -6px, 0); } to { transform: translate3d(0, 8px, 0); } }
 @keyframes narsawa-ring { to { rotate: 360deg; } }
 @keyframes narsawa-ring-reverse { to { rotate: -360deg; } }
+@keyframes template-document-enter { from { opacity: 0; translate: 0 10px; } to { opacity: 1; translate: 0 0; } }
 
 @media (max-width: 950px) {
   .narsawa-nav-links { gap: 13px; }

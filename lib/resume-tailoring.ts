@@ -1,5 +1,52 @@
 import OpenAI from "openai";
 import { ResumeSchema, type Resume } from "@/lib/resume";
+import { extractJDRequirements } from "@/lib/jd-requirements";
+import { addVerifiedRequirements, hasEquivalentSkill } from "@/lib/skill-matching";
+
+const importanceScore = { critical: 4, high: 3, medium: 2, low: 1 } as const;
+
+export function tailorResumeWithRules(resume: Resume, jobDescription: string): Resume {
+  const requirements = extractJDRequirements(jobDescription)
+    .filter((requirement) => requirement.requirementKind === "skill")
+    .sort((a, b) => importanceScore[b.importance] - importanceScore[a.importance] || b.count - a.count);
+  const verifiedResume = addVerifiedRequirements(resume, requirements);
+
+  const relevanceScore = (text: string) => requirements.reduce((score, requirement) =>
+    hasEquivalentSkill(requirement.keyword, text)
+      ? score + importanceScore[requirement.importance] * requirement.count
+      : score, 0);
+  const prioritizeSkills = (items: string[]) => items
+    .map((item, index) => ({ item, index, score: relevanceScore(item) }))
+    .sort((a, b) => b.score - a.score || a.index - b.index)
+    .map(({ item }) => item);
+  const skills: Resume["skills"] = {
+    ...verifiedResume.skills,
+    technical: prioritizeSkills(verifiedResume.skills.technical),
+    soft: prioritizeSkills(verifiedResume.skills.soft),
+    tools: prioritizeSkills(verifiedResume.skills.tools),
+    programmingLanguages: prioritizeSkills(verifiedResume.skills.programmingLanguages),
+    frameworks: prioritizeSkills(verifiedResume.skills.frameworks),
+    libraries: prioritizeSkills(verifiedResume.skills.libraries),
+    databases: prioritizeSkills(verifiedResume.skills.databases),
+    cloud: prioritizeSkills(verifiedResume.skills.cloud),
+    testingTools: prioritizeSkills(verifiedResume.skills.testingTools),
+    platforms: prioritizeSkills(verifiedResume.skills.platforms),
+    domain: prioritizeSkills(verifiedResume.skills.domain)
+  };
+  const projects = verifiedResume.projects
+    .map((project, index) => ({
+      project,
+      index,
+      score: relevanceScore([
+        project.name, project.tech, project.description,
+        ...project.responsibilities, ...project.achievements
+      ].join(" "))
+    }))
+    .sort((a, b) => b.score - a.score || a.index - b.index)
+    .map(({ project }) => project);
+
+  return ResumeSchema.parse({ ...verifiedResume, skills, projects });
+}
 
 export async function tailorResumeWithAI(resume: Resume, jobDescription: string): Promise<Resume> {
   const client = new OpenAI({ apiKey: process.env.OPENAI_API_KEY });
