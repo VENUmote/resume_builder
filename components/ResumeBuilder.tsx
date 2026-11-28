@@ -1,8 +1,8 @@
 "use client";
 
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import Link from "next/link";
-import { ArrowDownToLine, ArrowRight, Check, ChevronDown, CircleHelp, FileText, Gauge, LoaderCircle, Sparkles, Upload, X } from "lucide-react";
+import { ArrowDownToLine, ArrowRight, Check, ChevronDown, CircleHelp, FileText, Gauge, GripVertical, LoaderCircle, Redo2, Sparkles, Undo2, Upload, X } from "lucide-react";
 import ResumePreview from "@/components/ResumePreview";
 import NarsawaLogo from "@/components/NarsawaLogo";
 import { analyzeATS } from "@/lib/ats";
@@ -15,6 +15,7 @@ import {
   getTemplateRecommendationScore,
   isResumeTemplateId,
   matchesTemplateFilter,
+  normalizeSectionOrder,
   resumeTemplates,
   templateFilters,
   templateSortOptions,
@@ -132,6 +133,33 @@ type GeneratedVariant = {
   savedResumeId?: string;
   resume?: Resume;
 };
+const aiEditableFields = [
+  "summary", "skills", "experience", "internships", "projects", "education",
+  "certifications", "achievements", "awards", "publications", "languages",
+  "volunteerExperience", "leadership", "additionalInformation", "customSections"
+] as const;
+type AIEditableField = typeof aiEditableFields[number];
+type EditingMode = "auto" | "manual" | "assist";
+const aiEditableFieldLabels: Record<AIEditableField, string> = {
+  summary: "Professional summary",
+  skills: "Skills",
+  experience: "Experience",
+  internships: "Internships",
+  projects: "Projects",
+  education: "Education",
+  certifications: "Certifications",
+  achievements: "Achievements",
+  awards: "Awards",
+  publications: "Publications",
+  languages: "Languages",
+  volunteerExperience: "Volunteer experience",
+  leadership: "Leadership",
+  additionalInformation: "Additional information",
+  customSections: "Custom sections"
+};
+function formatAIField(value: unknown) {
+  return typeof value === "string" ? value : JSON.stringify(value, null, 2);
+}
 function isGeneratedVariant(value: unknown): value is GeneratedVariant {
   if (typeof value !== "object" || value === null) return false;
   const variant = value as Record<string, unknown>;
@@ -211,6 +239,7 @@ export default function Home({ initialResume, initialJobDescription, resumeId, i
   const [analysis, setAnalysis] = useState<Analysis | null>(null);
   const [generatedVariants, setGeneratedVariants] = useState<GeneratedVariant[]>([]);
   const [activeVariantId, setActiveVariantId] = useState("");
+  const [isEditingGeneratedVersion, setIsEditingGeneratedVersion] = useState(false);
   const [sourceAtsScore, setSourceAtsScore] = useState<number | null>(null);
   const [template, setTemplate] = useState(() => getResumeTemplate(initialTemplate).id);
   const [showTemplateGallery, setShowTemplateGallery] = useState(false);
@@ -234,6 +263,354 @@ export default function Home({ initialResume, initialJobDescription, resumeId, i
   const [skillEvidence, setSkillEvidence] = useState<Record<string, string>>({});
   const [skillProjects, setSkillProjects] = useState<Record<string, string>>({});
   const [addedSkills, setAddedSkills] = useState<Record<string, boolean>>({});
+  const [draggedSection, setDraggedSection] = useState<string | null>(null);
+  const [editingMode, setEditingMode] = useState<EditingMode>("manual");
+  const [aiBaselineResume, setAiBaselineResume] = useState<Resume | null>(null);
+  const [pendingAIResume, setPendingAIResume] = useState<Resume | null>(null);
+  const [aiFieldDecisions, setAIFieldDecisions] = useState<Partial<Record<AIEditableField, "applied" | "rejected">>>({});
+  const [aiFieldDrafts, setAIFieldDrafts] = useState<Partial<Record<AIEditableField, string>>>({});
+  const [editingAIField, setEditingAIField] = useState<AIEditableField | null>(null);
+  const [aiAssistSource, setAIAssistSource] = useState("");
+  const [aiAssistInstruction, setAIAssistInstruction] = useState("Make this more professional while preserving its facts.");
+  const [aiAssistPath, setAIAssistPath] = useState("summary");
+  const [aiAssistSuggestions, setAIAssistSuggestions] = useState<string[]>([]);
+  const [aiAssistDrafts, setAIAssistDrafts] = useState<Record<number, string>>({});
+  const undoHistory = useRef<Resume[]>([]);
+  const redoHistory = useRef<Resume[]>([]);
+  const resumeHistoryCurrent = useRef(resume);
+  const [, setHistoryRevision] = useState(0);
+
+  useEffect(() => {
+    if (JSON.stringify(resumeHistoryCurrent.current) === JSON.stringify(resume)) return;
+    undoHistory.current.push(resumeHistoryCurrent.current);
+    if (undoHistory.current.length > 50) undoHistory.current.shift();
+    redoHistory.current = [];
+    resumeHistoryCurrent.current = resume;
+    setHistoryRevision((revision) => revision + 1);
+  }, [resume]);
+
+  function undoResumeEdit() {
+    const previous = undoHistory.current.pop();
+    if (!previous) return;
+    redoHistory.current.push(resumeHistoryCurrent.current);
+    resumeHistoryCurrent.current = previous;
+    setResume(previous);
+    setHistoryRevision((revision) => revision + 1);
+    setSaved(false);
+  }
+
+  function redoResumeEdit() {
+    const next = redoHistory.current.pop();
+    if (!next) return;
+    undoHistory.current.push(resumeHistoryCurrent.current);
+    resumeHistoryCurrent.current = next;
+    setResume(next);
+    setHistoryRevision((revision) => revision + 1);
+    setSaved(false);
+  }
+
+  function reorderResumeSection(source: string, target: string) {
+    if (!source || source === target) return;
+    const order = normalizeSectionOrder(selectedTemplate, resume.sectionOrder);
+    const sourceIndex = order.indexOf(source as ResumeTemplate["sectionOrder"][number]);
+    const targetIndex = order.indexOf(target as ResumeTemplate["sectionOrder"][number]);
+    if (sourceIndex < 0 || targetIndex < 0) return;
+    const next = [...order];
+    next.splice(sourceIndex, 1);
+    next.splice(targetIndex, 0, source as ResumeTemplate["sectionOrder"][number]);
+    setResume((current) => ({ ...current, sectionOrder: next }));
+    setSaved(false);
+  }
+
+  function shiftResumeSection(section: string, offset: number) {
+    const order = normalizeSectionOrder(selectedTemplate, resume.sectionOrder);
+    const index = order.indexOf(section as ResumeTemplate["sectionOrder"][number]);
+    const target = index + offset;
+    if (index < 0 || target < 0 || target >= order.length) return;
+    reorderResumeSection(section, order[target]);
+  }
+
+  function getResumeTextAtPath(sourceResume: Resume, path: string): string {
+    const [section, first, field, second] = path.split(":");
+    if (section === "summary") return sourceResume.summary;
+    if (section === "personal") return sourceResume.personal[first as keyof Resume["personal"]] ?? "";
+    if (section === "experience") {
+      const item = sourceResume.experience[Number(first)];
+      if (!item) return "";
+      if (field === "role") return item.role;
+      if (field === "bullet") return [...item.bullets, ...item.responsibilities, ...item.achievements][Number(second)] ?? "";
+      if (field === "dates") return [item.startDate, item.endDate].filter(Boolean).join(" – ");
+      if (field === "company" || field === "location") return item[field];
+      if (field === "technologies") return item.technologies.join(", ");
+    }
+    if (section === "project") {
+      const item = sourceResume.projects[Number(first)];
+      if (!item) return "";
+      if (field === "bullet") return [...item.responsibilities, ...item.achievements][Number(second)] ?? "";
+      if (field === "description" || field === "name" || field === "tech") return item[field];
+    }
+    if (section === "internship") {
+      const item = sourceResume.internships[Number(first)];
+      if (!item) return "";
+      if (field === "bullet") return [...item.responsibilities, ...item.outcomes][Number(second)] ?? "";
+      if (field === "position" || field === "organization" || field === "duration") return item[field];
+    }
+    if (section === "skills") return sourceResume.skills[first as keyof Resume["skills"]].join(", ");
+    if (section === "education") {
+      const item = sourceResume.education[Number(first)];
+      if (field === "achievement") return item?.academicAchievements[Number(second)] ?? "";
+      return item?.institution ?? "";
+    }
+    if (section === "certification") {
+      const item = sourceResume.certifications[Number(first)];
+      return item ? [item.name, item.issuer, item.year || item.date, item.credentialUrl].filter(Boolean).join(" | ") : "";
+    }
+    if (section === "list") return sourceResume[first as "achievements" | "awards" | "publications" | "volunteerExperience" | "leadership" | "additionalInformation"]?.[Number(field)] ?? "";
+    if (section === "languages") return sourceResume.languages.join(", ");
+    if (section === "custom") {
+      const item = sourceResume.customSections[Number(first)];
+      if (field === "heading") return item?.heading ?? "";
+      if (field === "content") return item?.content[Number(second)] ?? "";
+    }
+    return "";
+  }
+
+  function replaceResumeText(path: string, text: string) {
+    const [section, first, field, second] = path.split(":");
+    setResume((current) => {
+      if (section === "summary") return { ...current, summary: text };
+      if (section === "personal") return {
+        ...current,
+        personal: { ...current.personal, [first]: text }
+      };
+      if (section === "experience") {
+        const index = Number(first);
+        const experience = current.experience.map((item, itemIndex) => {
+          if (itemIndex !== index) return item;
+          if (field === "role") return { ...item, role: text };
+          if (field === "company" || field === "location") return { ...item, [field]: text };
+          if (field === "dates") {
+            const [startDate = "", ...endDate] = text.split(/\s+[–-]\s+/);
+            return { ...item, startDate: startDate.trim(), endDate: endDate.join(" – ").trim() };
+          }
+          if (field === "technologies") return { ...item, technologies: text.split(",").map((value) => value.trim()).filter(Boolean) };
+          if (field === "bullet") {
+            const bulletIndex = Number(second);
+            if (bulletIndex < item.bullets.length) return { ...item, bullets: item.bullets.map((bullet, i) => i === bulletIndex ? text : bullet) };
+            const responsibilityIndex = bulletIndex - item.bullets.length;
+            if (responsibilityIndex < item.responsibilities.length) return { ...item, responsibilities: item.responsibilities.map((bullet, i) => i === responsibilityIndex ? text : bullet) };
+            const achievementIndex = responsibilityIndex - item.responsibilities.length;
+            return { ...item, achievements: item.achievements.map((bullet, i) => i === achievementIndex ? text : bullet) };
+          }
+          return item;
+        });
+        return { ...current, experience };
+      }
+      if (section === "project") return {
+        ...current,
+        projects: current.projects.map((project, index) => {
+          if (index !== Number(first)) return project;
+          if (field === "bullet") {
+            const bulletIndex = Number(second);
+            if (bulletIndex < project.responsibilities.length) return { ...project, responsibilities: project.responsibilities.map((line, i) => i === bulletIndex ? text : line) };
+            const achievementIndex = bulletIndex - project.responsibilities.length;
+            return { ...project, achievements: project.achievements.map((line, i) => i === achievementIndex ? text : line) };
+          }
+          if (field === "description" || field === "name" || field === "tech") return { ...project, [field]: text };
+          return project;
+        })
+      };
+      if (section === "internship") return {
+        ...current,
+        internships: current.internships.map((internship, index) => {
+          if (index !== Number(first)) return internship;
+          if (field === "bullet") {
+            const bulletIndex = Number(second);
+            if (bulletIndex < internship.responsibilities.length) return { ...internship, responsibilities: internship.responsibilities.map((line, i) => i === bulletIndex ? text : line) };
+            const outcomeIndex = bulletIndex - internship.responsibilities.length;
+            return { ...internship, outcomes: internship.outcomes.map((line, i) => i === outcomeIndex ? text : line) };
+          }
+          if (field === "technologies") return { ...internship, technologies: text.split(",").map((value) => value.trim()).filter(Boolean) };
+          if (field === "position" || field === "organization" || field === "duration") return { ...internship, [field]: text };
+          return internship;
+        })
+      };
+      if (section === "skills") return {
+        ...current,
+        skills: { ...current.skills, [first]: text.split(",").map((value) => value.trim()).filter(Boolean) }
+      };
+      if (section === "education") return {
+        ...current,
+        education: current.education.map((item, index) => {
+          if (index !== Number(first)) return item;
+          if (field === "achievement") return {
+            ...item,
+            academicAchievements: item.academicAchievements.map((achievement, achievementIndex) => achievementIndex === Number(second) ? text : achievement)
+          };
+          return { ...item, institution: text };
+        })
+      };
+      if (section === "certification") {
+        const [name = "", issuer = "", year = "", credentialUrl = ""] = text.split("|").map((value) => value.trim());
+        return { ...current, certifications: current.certifications.map((item, index) => index === Number(first)
+          ? { ...item, name, issuer, year: /^\d{4}$/.test(year) ? year : item.year, date: /^\d{4}$/.test(year) ? item.date : year, credentialUrl }
+          : item) };
+      }
+      if (section === "list") {
+        const listKey = first as "achievements" | "awards" | "publications" | "volunteerExperience" | "leadership" | "additionalInformation";
+        return { ...current, [listKey]: current[listKey].map((line, index) => index === Number(field) ? text : line) };
+      }
+      if (section === "languages") return { ...current, languages: text.split(",").map((value) => value.trim()).filter(Boolean) };
+      if (section === "custom") return {
+        ...current,
+        customSections: current.customSections.map((custom, index) => {
+          if (index !== Number(first)) return custom;
+          if (field === "heading") return { ...custom, heading: text };
+          if (field === "content") return { ...custom, content: custom.content.map((line, lineIndex) => lineIndex === Number(second) ? text : line) };
+          return custom;
+        })
+      };
+      return current;
+    });
+    setSaved(false);
+  }
+
+  async function generateAIAutoEdit() {
+    if (jobDescription.trim().length < 30) {
+      setNotice("Add and analyze a job description before requesting an AI edit.");
+      return;
+    }
+    if (!hasResumeDetails) {
+      setNotice("Add or import resume information before requesting an AI edit.");
+      return;
+    }
+    if (reviewingImport) {
+      setNotice("Confirm the imported profile before generating AI suggestions.");
+      return;
+    }
+    setBusy("ai-edit");
+    setNotice("");
+    try {
+      const response = await fetch("/api/resume/generate", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ resume, jobDescription })
+      });
+      const data = await response.json();
+      if (!response.ok) throw new Error(data.error || "Could not generate an AI edit.");
+      const suggestion = ResumeSchema.safeParse(data.resume);
+      if (!suggestion.success) throw new Error("AI returned resume content in an invalid format.");
+      setAiBaselineResume(resume);
+      setPendingAIResume(suggestion.data);
+      setAIFieldDecisions({});
+      setAIFieldDrafts({});
+      setEditingAIField(null);
+      setEditingMode("auto");
+      setNotice("Review the original and suggested content below. Nothing changes in the resume until you apply a suggestion.");
+    } catch (error) {
+      setNotice(error instanceof Error ? error.message : "Could not generate an AI edit.");
+    } finally {
+      setBusy("");
+    }
+  }
+
+  function applyAIField(field: AIEditableField) {
+    if (!pendingAIResume) return;
+    let value: unknown = pendingAIResume[field];
+    if (aiFieldDrafts[field] !== undefined) {
+      try {
+        value = field === "summary" ? aiFieldDrafts[field] : JSON.parse(aiFieldDrafts[field]);
+      } catch {
+        setNotice("The edited suggestion is not valid JSON. Correct it before applying.");
+        return;
+      }
+    }
+    const validated = ResumeSchema.safeParse({ ...resume, [field]: value });
+    if (!validated.success) {
+      setNotice(`The edited ${aiEditableFieldLabels[field].toLowerCase()} suggestion is invalid.`);
+      return;
+    }
+    setResume(validated.data);
+    setAIFieldDecisions((current) => ({ ...current, [field]: "applied" }));
+    setEditingAIField(null);
+    setSaved(false);
+    setNotice(`${aiEditableFieldLabels[field]} suggestion applied. Review the live preview.`);
+  }
+
+  function applyAllAIChanges() {
+    if (!pendingAIResume || !aiBaselineResume) return;
+    const next = { ...resume } as Resume;
+    for (const field of aiEditableFields) {
+      if (aiFieldDecisions[field] !== "rejected" && JSON.stringify(aiBaselineResume[field]) !== JSON.stringify(pendingAIResume[field])) {
+        let value: unknown = pendingAIResume[field];
+        if (aiFieldDrafts[field] !== undefined) {
+          try {
+            value = field === "summary" ? aiFieldDrafts[field] : JSON.parse(aiFieldDrafts[field]);
+          } catch {
+            setNotice(`The edited ${aiEditableFieldLabels[field].toLowerCase()} suggestion is not valid JSON. Correct it or apply suggestions individually.`);
+            return;
+          }
+        }
+        Object.assign(next, { [field]: value });
+      }
+    }
+    const validated = ResumeSchema.safeParse(next);
+    if (!validated.success) {
+      setNotice("AI suggestions could not be applied because the combined resume data is invalid.");
+      return;
+    }
+    setResume(validated.data);
+    setAIFieldDecisions((current) => Object.fromEntries(aiEditableFields.map((field) => [field, current[field] === "rejected" ? "rejected" : "applied"])));
+    setSaved(false);
+    setNotice("All AI suggestions were applied. Review your resume before exporting.");
+  }
+
+  function rejectAllAIChanges() {
+    setPendingAIResume(null);
+    setAiBaselineResume(null);
+    setAIFieldDecisions({});
+    setAIFieldDrafts({});
+    setNotice("All pending AI suggestions were rejected. Your resume was not changed.");
+  }
+
+  async function requestAIAssist() {
+    if (!aiAssistSource.trim()) {
+      setNotice("Select a resume section and provide the text you want AI to improve.");
+      return;
+    }
+    setBusy("ai-assist");
+    setNotice("");
+    try {
+      const response = await fetch("/api/resume/assist", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          source: aiAssistSource,
+          instruction: aiAssistInstruction,
+          jobTitle: analysis?.jobTitle || jobTitle,
+          jobDescription
+        })
+      });
+      const data = await response.json();
+      if (!response.ok) throw new Error(data.error || "Could not generate AI assistance.");
+      if (!Array.isArray(data.suggestions) || !data.suggestions.every((suggestion: unknown) => typeof suggestion === "string")) {
+        throw new Error("AI returned suggestions in an invalid format.");
+      }
+      setAIAssistSuggestions(data.suggestions);
+      setAIAssistDrafts({});
+    } catch (error) {
+      setNotice(error instanceof Error ? error.message : "Could not generate AI assistance.");
+    } finally {
+      setBusy("");
+    }
+  }
+
+  function chooseAIAssistTarget(path: string) {
+    setAIAssistPath(path);
+    setAIAssistSource(getResumeTextAtPath(resume, path));
+    setAIAssistSuggestions([]);
+    setAIAssistDrafts({});
+  }
 
   useEffect(() => {
     if (initialResume) {
@@ -322,16 +699,17 @@ export default function Home({ initialResume, initialJobDescription, resumeId, i
   }, [initialJobDescription, initialVariantGroupId, resumeId]);
 
   useEffect(() => {
-    if (!activeVariantId) return;
+    if (!activeVariantId || !isEditingGeneratedVersion) return;
     setGeneratedVariants((current) => current.map((variant) =>
       variant.templateId === activeVariantId ? { ...variant, resume } : variant
     ));
-  }, [activeVariantId, resume]);
+  }, [activeVariantId, isEditingGeneratedVersion, resume]);
 
-  function chooseTemplate(templateId: string) {
+  function chooseTemplate(templateId: string, activateGeneratedVersion = false) {
     const selected = getResumeTemplate(templateId);
     setTemplate(selected.id);
     setActiveVariantId(generatedVariants.some((variant) => variant.templateId === selected.id) ? selected.id : "");
+    setIsEditingGeneratedVersion(activateGeneratedVersion && generatedVariants.some((variant) => variant.templateId === selected.id));
     setSaved(false);
     try {
       localStorage.setItem("forma-template", selected.id);
@@ -372,6 +750,25 @@ export default function Home({ initialResume, initialJobDescription, resumeId, i
       console.error("Could not clear the outdated local version draft", error);
     }
   }
+
+  useEffect(() => {
+    const timeout = window.setTimeout(() => {
+      try {
+        localStorage.setItem("forma-resume", JSON.stringify(resume));
+        localStorage.setItem("forma-jd", jobDescription);
+        localStorage.setItem("forma-template", template);
+        if (generatedVariants.length >= 3) {
+          persistVariantDraft(generatedVariants, resume, jobDescription, template, sourceAtsScore);
+        } else {
+          clearVariantDraft();
+        }
+      } catch (error) {
+        console.error("Could not autosave the resume draft on this device", error);
+        setNotice("Autosave could not write to this device. Use Save draft or sign in to keep your work.");
+      }
+    }, 600);
+    return () => window.clearTimeout(timeout);
+  }, [activeVariantId, analysis, company, generatedVariants, jobDescription, jobLocation, jobTitle, resume, sourceAtsScore, template]);
 
   useEffect(() => {
     try {
@@ -472,6 +869,35 @@ export default function Home({ initialResume, initialJobDescription, resumeId, i
     resume.personal.name || resume.summary || resume.experience.length || resume.education.length ||
     resume.projects.length || Object.values(resume.skills).some((skills) => skills.length)
   );
+  const aiFieldChanges = useMemo(() => {
+    if (!pendingAIResume || !aiBaselineResume) return [];
+    return aiEditableFields
+      .filter((field) => JSON.stringify(aiBaselineResume[field]) !== JSON.stringify(pendingAIResume[field]))
+      .map((field) => ({
+        field,
+        original: aiBaselineResume[field],
+        suggestion: pendingAIResume[field]
+      }));
+  }, [aiBaselineResume, pendingAIResume]);
+  const aiAssistTargets = useMemo(() => [
+    { path: "summary", label: "Professional summary" },
+    ...resume.experience.flatMap((item, index) => [
+      { path: `experience:${index}:role`, label: `Experience ${index + 1} — role` },
+      ...[...item.bullets, ...item.responsibilities, ...item.achievements].map((_, bulletIndex) => ({
+        path: `experience:${index}:bullet:${bulletIndex}`,
+        label: `Experience ${index + 1} — bullet ${bulletIndex + 1}`
+      }))
+    ]),
+    ...resume.projects.map((project, index) => ({ path: `project:${index}:description`, label: `Project ${index + 1} — ${project.name || "description"}` })),
+    ...resume.internships.flatMap((internship, index) => internship.responsibilities.map((_, lineIndex) => ({
+      path: `internship:${index}:bullet:${lineIndex}`,
+      label: `Internship ${index + 1} — bullet ${lineIndex + 1}`
+    }))),
+    ...resume.customSections.flatMap((section, index) => section.content.map((_, lineIndex) => ({
+      path: `custom:${index}:content:${lineIndex}`,
+      label: `${section.heading} — item ${lineIndex + 1}`
+    })))
+  ], [resume]);
   function updatePersonal(key: keyof Resume["personal"], value: string) {
     setResume((current) => ({ ...current, personal: { ...current.personal, [key]: value } }));
   }
@@ -820,8 +1246,15 @@ export default function Home({ initialResume, initialJobDescription, resumeId, i
       });
       const data = await response.json();
       if (!response.ok) throw new Error(data.error);
-      setResume(data.resume);
+      const tailoredResume = ResumeSchema.safeParse(data.resume);
+      if (!tailoredResume.success) throw new Error("The generator returned resume content in an invalid format.");
       if (!Array.isArray(data.variants) || data.variants.length < 3) throw new Error("The generator did not return at least three resume versions.");
+      setAiBaselineResume(resume);
+      setPendingAIResume(tailoredResume.data);
+      setAIFieldDecisions({});
+      setAIFieldDrafts({});
+      setEditingAIField(null);
+      setEditingMode("auto");
       const variants: GeneratedVariant[] = data.variants.map((variant: {
         templateId: string;
         name: string;
@@ -839,16 +1272,18 @@ export default function Home({ initialResume, initialJobDescription, resumeId, i
         recommendationReason: variant.recommendationReason,
         atsScore: variant.ats.score,
         matchedKeywords: variant.ats.matchedKeywords,
-        missingKeywords: variant.ats.missingKeywords
+        missingKeywords: variant.ats.missingKeywords,
+        resume: tailoredResume.data
       }));
       setGeneratedVariants(variants);
       setActiveVariantId(variants[0].templateId);
+      setIsEditingGeneratedVersion(false);
       setTemplate(variants[0].templateId);
       setSourceAtsScore(originalAtsScore);
       setSavedId(undefined);
       try {
-        persistVariantDraft(variants, data.resume, jobDescription, variants[0].templateId, originalAtsScore);
-        setNotice("Four role-matched versions are ready. Review the AI-tailored content for accuracy before saving or exporting.");
+        persistVariantDraft(variants, tailoredResume.data, jobDescription, variants[0].templateId, originalAtsScore);
+        setNotice("Four role-matched versions are ready. Review the AI changes below; your current resume remains unchanged until you apply a suggestion or select a version.");
       } catch (error) {
         console.error("Could not save generated variants on this device", error);
         setNotice("Versions were generated, but this browser could not save the local draft. Keep this page open or sign in before leaving.");
@@ -877,7 +1312,10 @@ export default function Home({ initialResume, initialJobDescription, resumeId, i
           jobTitle: analysis?.jobTitle || jobTitle,
           company: analysis?.company || company,
           location: analysis?.location || jobLocation,
-          variants: generatedVariants.map((variant) => ({ templateId: variant.templateId }))
+          variants: generatedVariants.map((variant) => ({
+            templateId: variant.templateId,
+            resume: variant.resume ?? resume
+          }))
         })
       });
       const data = await response.json();
@@ -953,6 +1391,35 @@ export default function Home({ initialResume, initialJobDescription, resumeId, i
     } catch (error) { setNotice(error instanceof Error ? error.message : "Could not export the Word document."); }
     finally { setBusy(""); }
   }
+  async function downloadLatex() {
+    setBusy("latex");
+    try {
+      const response = await fetch("/api/export/latex", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          resume,
+          template,
+          jobTitle: analysis?.jobTitle || jobTitle
+        })
+      });
+      if (!response.ok) {
+        const result = await response.json();
+        throw new Error(result.error || "Could not export LaTeX source.");
+      }
+      const blob = await response.blob();
+      const anchor = document.createElement("a");
+      anchor.href = URL.createObjectURL(blob);
+      anchor.download = `${filenameBase()}.tex`;
+      anchor.click();
+      URL.revokeObjectURL(anchor.href);
+      setModal(false);
+    } catch (error) {
+      setNotice(error instanceof Error ? error.message : "Could not export LaTeX source.");
+    } finally {
+      setBusy("");
+    }
+  }
   function printResume() {
     document.title = filenameBase();
     setModal(false);
@@ -1017,6 +1484,14 @@ export default function Home({ initialResume, initialJobDescription, resumeId, i
               <p className="mt-2 max-w-2xl text-sm text-muted">Shape your story around the role. Get clear, practical feedback before you apply.</p>
             </div>
             <div className="flex flex-wrap gap-2">
+              <button type="button" onClick={undoResumeEdit} disabled={!undoHistory.current.length} aria-label="Undo resume edit"
+                className="rounded-xl border border-stone-200 bg-white p-2.5 text-sm shadow-sm hover:border-green disabled:cursor-not-allowed disabled:opacity-40">
+                <Undo2 size={16} />
+              </button>
+              <button type="button" onClick={redoResumeEdit} disabled={!redoHistory.current.length} aria-label="Redo resume edit"
+                className="rounded-xl border border-stone-200 bg-white p-2.5 text-sm shadow-sm hover:border-green disabled:cursor-not-allowed disabled:opacity-40">
+                <Redo2 size={16} />
+              </button>
               <button type="button" title={`Selected: ${selectedTemplate.name}`} aria-expanded={showTemplateGallery} onClick={() => setShowTemplateGallery((open) => !open)} className="rounded-xl border border-stone-200 bg-white px-4 py-2.5 text-sm font-semibold shadow-sm hover:border-green">
                 Choose template ({resumeTemplates.length})
               </button>
@@ -1260,6 +1735,102 @@ export default function Home({ initialResume, initialJobDescription, resumeId, i
                     </>}
                 </div>
               </div>}
+              <section className="mt-4 rounded-xl border border-stone-200 bg-white p-3" aria-label="Resume editing modes">
+                <p className="text-xs font-bold">Choose how you want to edit</p>
+                <p className="mt-1 text-[10px] leading-4 text-muted">Switch modes any time. AI edits are proposals and never replace your resume until you apply them.</p>
+                <div className="mt-3 grid gap-2 sm:grid-cols-3">
+                  <button type="button" onClick={() => { setEditingMode("auto"); void generateAIAutoEdit(); }}
+                    className={`rounded-lg border p-3 text-left ${editingMode === "auto" ? "border-green bg-green/5" : "border-stone-200 hover:border-green"}`}>
+                    <span className="block text-[11px] font-bold">AI Auto Edit</span>
+                    <span className="mt-1 block text-[9px] leading-4 text-muted">Review suggested changes before applying</span>
+                  </button>
+                  <button type="button" onClick={() => { setEditingMode("manual"); setShowEditor(true); }}
+                    className={`rounded-lg border p-3 text-left ${editingMode === "manual" ? "border-green bg-green/5" : "border-stone-200 hover:border-green"}`}>
+                    <span className="block text-[11px] font-bold">Manual Edit</span>
+                    <span className="mt-1 block text-[9px] leading-4 text-muted">Edit the form or click text in the preview</span>
+                  </button>
+                  <button type="button" onClick={() => {
+                    setEditingMode("assist");
+                    if (!aiAssistSource) setAIAssistSource(getResumeTextAtPath(resume, aiAssistPath));
+                  }}
+                    className={`rounded-lg border p-3 text-left ${editingMode === "assist" ? "border-green bg-green/5" : "border-stone-200 hover:border-green"}`}>
+                    <span className="block text-[11px] font-bold">AI Assist</span>
+                    <span className="mt-1 block text-[9px] leading-4 text-muted">Ask for alternatives for one selected section</span>
+                  </button>
+                </div>
+              </section>
+              {editingMode === "auto" && <section className="mt-3 rounded-xl border border-green/20 bg-[#f7faf4] p-3" aria-label="AI Auto-Edit">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div><p className="text-xs font-bold">AI Auto-Edit Resume</p><p className="mt-1 text-[10px] text-muted">Produces a reviewable proposal using your resume and job description.</p></div>
+                  <button type="button" onClick={() => void generateAIAutoEdit()} disabled={busy === "ai-edit" || busy === "variants"}
+                    className="rounded-lg bg-green px-3 py-2 text-[10px] font-semibold text-white disabled:opacity-50">
+                    {busy === "ai-edit" ? "Preparing suggestions…" : pendingAIResume ? "Regenerate suggestions" : "Optimize my resume"}
+                  </button>
+                </div>
+                {pendingAIResume && aiBaselineResume && <div className="mt-3 space-y-3">
+                  <p className="text-[10px] leading-4 text-muted">Original content is kept until you apply a change. JSON sections can be edited before applying; reject any suggestion you do not want.</p>
+                  {aiFieldChanges.length === 0
+                    ? <p className="rounded-lg bg-white p-3 text-[11px] text-muted">No content changes were suggested. Review your resume and ATS findings.</p>
+                    : aiFieldChanges.map(({ field, original, suggestion }) => {
+                      const status = aiFieldDecisions[field];
+                      const proposedText = aiFieldDrafts[field] ?? formatAIField(suggestion);
+                      return <article key={field} className="rounded-lg border border-stone-200 bg-white p-3">
+                        <div className="flex items-center justify-between gap-2">
+                          <h3 className="text-[11px] font-bold">{aiEditableFieldLabels[field]}</h3>
+                          {status && <span className={`rounded-full px-2 py-0.5 text-[9px] font-semibold ${status === "applied" ? "bg-green/10 text-green" : "bg-stone-100 text-muted"}`}>{status}</span>}
+                        </div>
+                        <div className="mt-2 grid gap-2 md:grid-cols-2">
+                          <div><p className="mb-1 text-[9px] font-semibold text-rose-700">Original</p><pre className="max-h-36 overflow-auto whitespace-pre-wrap rounded-md bg-rose-50 p-2 text-[9px] leading-4">{formatAIField(original)}</pre></div>
+                          <div><p className="mb-1 text-[9px] font-semibold text-green">AI suggestion</p>
+                            {editingAIField === field
+                              ? <textarea aria-label={`Edit AI suggestion for ${aiEditableFieldLabels[field]}`} value={proposedText} onChange={(event) => setAIFieldDrafts((current) => ({ ...current, [field]: event.target.value }))} className="min-h-28 w-full rounded-md border border-green/30 p-2 font-mono text-[9px] leading-4" />
+                              : <pre className="max-h-36 overflow-auto whitespace-pre-wrap rounded-md bg-green/5 p-2 text-[9px] leading-4">{proposedText}</pre>}
+                          </div>
+                        </div>
+                        <div className="mt-2 flex flex-wrap gap-2">
+                          <button type="button" onClick={() => applyAIField(field)} disabled={status === "applied"} className="rounded-md bg-green px-2.5 py-1.5 text-[9px] font-semibold text-white disabled:opacity-50">{editingAIField === field ? "Apply edited suggestion" : "Apply"}</button>
+                          <button type="button" onClick={() => { setEditingAIField(field); setAIFieldDrafts((current) => ({ ...current, [field]: current[field] ?? formatAIField(suggestion) })); }} className="rounded-md border border-stone-200 px-2.5 py-1.5 text-[9px] font-semibold">Edit before applying</button>
+                          <button type="button" onClick={() => { setAIFieldDecisions((current) => ({ ...current, [field]: "rejected" })); setEditingAIField(null); }} disabled={status === "rejected"} className="rounded-md border border-stone-200 px-2.5 py-1.5 text-[9px] font-semibold disabled:opacity-50">Reject</button>
+                          <button type="button" onClick={() => { setAIFieldDrafts((current) => ({ ...current, [field]: formatAIField(suggestion) })); setAIFieldDecisions((current) => ({ ...current, [field]: undefined })); }} className="rounded-md border border-stone-200 px-2.5 py-1.5 text-[9px] font-semibold">Reset edit</button>
+                        </div>
+                      </article>;
+                    })}
+                  {aiFieldChanges.length > 0 && <div className="flex flex-wrap gap-2">
+                    <button type="button" onClick={applyAllAIChanges} className="rounded-lg bg-green px-3 py-2 text-[10px] font-semibold text-white">Accept all remaining AI changes</button>
+                    <button type="button" onClick={rejectAllAIChanges} className="rounded-lg border border-stone-200 bg-white px-3 py-2 text-[10px] font-semibold">Reject all AI changes</button>
+                  </div>}
+                </div>}
+              </section>}
+              {editingMode === "assist" && <section className="mt-3 rounded-xl border border-violet-200 bg-violet-50/50 p-3" aria-label="AI Assist">
+                <p className="text-xs font-bold">AI Assist — improve one selected item</p>
+                <p className="mt-1 text-[10px] leading-4 text-muted">Choose a field, refine the text and instruction, then apply one suggestion yourself. Unsupported claims remain prohibited.</p>
+                <label className="mt-3 block text-[10px] font-semibold">Resume text to improve
+                  <select value={aiAssistPath} onChange={(event) => chooseAIAssistTarget(event.target.value)} className="mt-1 w-full rounded-lg border border-stone-200 bg-white px-2.5 py-2 text-[10px]">
+                    {aiAssistTargets.map((target) => <option key={target.path} value={target.path}>{target.label}</option>)}
+                  </select>
+                </label>
+                <textarea aria-label="Selected resume text" value={aiAssistSource} onChange={(event) => setAIAssistSource(event.target.value)} className="mt-2 min-h-20 w-full rounded-lg border border-stone-200 bg-white p-2.5 text-[10px] leading-4" />
+                <label className="mt-2 block text-[10px] font-semibold">Tell AI what you want to change
+                  <input value={aiAssistInstruction} onChange={(event) => setAIAssistInstruction(event.target.value)} placeholder="e.g. Make this more concise without changing its meaning" className="mt-1 w-full rounded-lg border border-stone-200 bg-white px-2.5 py-2 text-[10px]" />
+                </label>
+                <button type="button" onClick={() => void requestAIAssist()} disabled={busy === "ai-assist"} className="mt-3 rounded-lg bg-violet-900 px-3 py-2 text-[10px] font-semibold text-white disabled:opacity-50">
+                  {busy === "ai-assist" ? "Generating options…" : "Suggest improvements"}
+                </button>
+                {aiAssistSuggestions.length > 0 && <div className="mt-3 space-y-2">
+                  <p className="text-[10px] font-bold">Original text</p>
+                  <p className="rounded-lg bg-white p-2 text-[10px] leading-4">{aiAssistSource}</p>
+                  {aiAssistSuggestions.map((suggestion, index) => <div key={`${index}-${suggestion.slice(0, 20)}`} className="rounded-lg border border-stone-200 bg-white p-2">
+                    <p className="mb-1 text-[9px] font-bold text-green">Suggestion {index + 1}</p>
+                    <textarea aria-label={`Edit AI Assist suggestion ${index + 1}`} value={aiAssistDrafts[index] ?? suggestion} onChange={(event) => setAIAssistDrafts((current) => ({ ...current, [index]: event.target.value }))} className="min-h-14 w-full resize-y rounded border border-stone-100 p-2 text-[10px] leading-4" />
+                    <button type="button" onClick={() => {
+                      replaceResumeText(aiAssistPath, aiAssistDrafts[index] ?? suggestion);
+                      setAIAssistSource(aiAssistDrafts[index] ?? suggestion);
+                      setAIAssistSuggestions([]);
+                      setNotice("AI Assist suggestion applied. Review the updated preview.");
+                    }} className="mt-2 rounded-md bg-green px-2.5 py-1.5 text-[9px] font-semibold text-white">Apply this suggestion</button>
+                  </div>)}
+                </div>}
+              </section>}
               <button onClick={() => setShowEditor(!showEditor)} className="mt-4 flex w-full items-center justify-between border-t border-stone-100 pt-4 text-left text-xs font-semibold text-muted">
                 Guided resume details <ChevronDown className={`transition ${showEditor ? "rotate-180" : ""}`} size={16} />
               </button>
@@ -1416,7 +1987,7 @@ export default function Home({ initialResume, initialJobDescription, resumeId, i
                   </details>
                   <button type="button" aria-pressed={selected} onClick={() => {
                     if (variant.resume) setResume(variant.resume);
-                    chooseTemplate(variant.templateId);
+                    chooseTemplate(variant.templateId, true);
                     if (variant.savedResumeId) setSavedId(variant.savedResumeId);
                   }} className={`mt-3 w-full rounded-lg px-3 py-2 text-[10px] font-semibold ${selected ? "bg-green text-white" : "border border-stone-200 hover:border-green"}`}>
                     {selected ? "Editing this version" : "Preview and edit"}
@@ -1429,6 +2000,38 @@ export default function Home({ initialResume, initialJobDescription, resumeId, i
             <div className="mb-3 flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-stone-200 bg-white px-4 py-3 shadow-sm">
               <div className="flex items-center gap-2"><span className="grid h-8 w-8 place-items-center rounded-lg bg-[#eff6ed] text-green"><Gauge size={17} /></span><div><p className="text-xs font-bold">Live ATS check</p><p className="text-[10px] text-muted">Updates as you edit</p></div></div>
               <div className="flex items-center gap-2">
+                <details className="relative">
+                  <summary className="cursor-pointer rounded-lg border border-stone-200 px-2.5 py-2 text-xs font-semibold hover:border-green">Arrange sections</summary>
+                  <div className="absolute right-0 z-20 mt-2 max-h-80 w-72 space-y-1 overflow-y-auto rounded-xl border border-stone-200 bg-white p-2 shadow-xl">
+                    <p className="px-2 py-1 text-[10px] leading-4 text-muted">Drag sections to reorder the live preview, DOCX, and LaTeX export.</p>
+                    {normalizeSectionOrder(selectedTemplate, resume.sectionOrder).map((section, index, sections) => (
+                      <div key={section}
+                        draggable
+                        onDragStart={() => setDraggedSection(section)}
+                        onDragOver={(event) => event.preventDefault()}
+                        onDrop={(event) => {
+                          event.preventDefault();
+                          if (draggedSection) reorderResumeSection(draggedSection, section);
+                          setDraggedSection(null);
+                        }}
+                        onDragEnd={() => setDraggedSection(null)}
+                        className={`flex items-center gap-2 rounded-lg border border-transparent px-2 py-1.5 ${draggedSection === section ? "border-green bg-green/5" : "hover:bg-stone-50"}`}>
+                        <GripVertical size={14} className="shrink-0 cursor-grab text-muted" aria-hidden="true" />
+                        <span className="min-w-0 flex-1 text-[11px] font-medium">{sectionLabels[section]}</span>
+                        <button type="button" aria-label={`Move ${sectionLabels[section]} up`} disabled={index === 0}
+                          onClick={() => shiftResumeSection(section, -1)} className="rounded px-1 text-xs disabled:opacity-30">↑</button>
+                        <button type="button" aria-label={`Move ${sectionLabels[section]} down`} disabled={index === sections.length - 1}
+                          onClick={() => shiftResumeSection(section, 1)} className="rounded px-1 text-xs disabled:opacity-30">↓</button>
+                      </div>
+                    ))}
+                    <button type="button" onClick={() => {
+                      setResume((current) => ({ ...current, sectionOrder: [] }));
+                      setSaved(false);
+                    }} className="mt-1 w-full rounded-lg border border-stone-200 px-2 py-1.5 text-[10px] font-semibold hover:border-green">
+                      Restore template section order
+                    </button>
+                  </div>
+                </details>
                 <label className="sr-only" htmlFor="paper">Paper size</label><select id="paper" value={paperSize} onChange={(event) => setPaperSize(event.target.value as "A4" | "Letter")} className="rounded-lg border border-stone-200 bg-white px-2.5 py-2 text-xs">
                   <option value="Letter">Letter</option><option value="A4">A4</option>
                 </select>
@@ -1437,7 +2040,7 @@ export default function Home({ initialResume, initialJobDescription, resumeId, i
             <div className="grid grid-cols-1 gap-4 2xl:grid-cols-[minmax(0,1fr)_230px]">
               <div className="min-w-0 overflow-auto rounded-2xl border border-stone-200 bg-[#e9ece8] p-4 sm:p-6">
                 <div className="mb-3 flex items-center justify-between text-[10px] font-semibold uppercase tracking-wider text-muted"><span>Live preview · {paperSize}</span><span className="flex items-center gap-1"><span className="h-1.5 w-1.5 rounded-full bg-green" /> Preview updates as you edit</span></div>
-                <div className={paperSize === "A4" ? "mx-auto max-w-[690px]" : "mx-auto max-w-[760px]"}><ResumePreview resume={resume} template={template} /></div>
+                <div className={paperSize === "A4" ? "mx-auto max-w-[690px]" : "mx-auto max-w-[760px]"}><ResumePreview resume={resume} template={template} editable={editingMode === "manual"} onTextEdit={replaceResumeText} /></div>
               </div>
               <aside className="space-y-4">
                 <section className="rounded-2xl border border-stone-200 bg-white p-4 shadow-card">
@@ -1585,6 +2188,7 @@ export default function Home({ initialResume, initialJobDescription, resumeId, i
             <div className="mt-5 grid gap-3">
               <button onClick={printResume} className="flex items-center justify-between rounded-xl border border-stone-200 p-4 text-left hover:border-green hover:bg-[#f8faf6]"><span><span className="block text-sm font-bold">PDF</span><span className="mt-1 block text-xs text-muted">Text-selectable · Save as PDF in print dialog</span></span><ArrowRight size={17} /></button>
               <button onClick={downloadDocx} disabled={busy === "export"} className="flex items-center justify-between rounded-xl border border-stone-200 p-4 text-left hover:border-green hover:bg-[#f8faf6] disabled:opacity-50"><span><span className="block text-sm font-bold">Word (.docx)</span><span className="mt-1 block text-xs text-muted">Editable document · ATS-friendly layout</span></span>{busy === "export" ? <LoaderCircle className="animate-spin" size={17} /> : <ArrowRight size={17} />}</button>
+              <button onClick={downloadLatex} disabled={busy === "latex"} className="flex items-center justify-between rounded-xl border border-stone-200 p-4 text-left hover:border-green hover:bg-[#f8faf6] disabled:opacity-50"><span><span className="block text-sm font-bold">LaTeX source (.tex)</span><span className="mt-1 block text-xs text-muted">Editable source · no server-side compilation</span></span>{busy === "latex" ? <LoaderCircle className="animate-spin" size={17} /> : <ArrowRight size={17} />}</button>
             </div>
             <p className="mt-4 text-[10px] leading-4 text-muted">Always review your resume for accuracy. ATS scores are estimates and vary between employers.</p>
           </section>

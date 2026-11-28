@@ -14,6 +14,7 @@ export const ResumeSchema = z.object({
     name: "", email: "", phone: "", linkedin: "", github: "", location: "", portfolio: "", website: ""
   }),
   summary: z.string().default(""),
+  sectionOrder: z.array(z.string()).default([]),
   experience: z.array(z.object({
     company: z.string().default(""),
     role: z.string().default(""),

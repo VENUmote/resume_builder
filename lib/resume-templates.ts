@@ -269,6 +269,14 @@ export const resumeTemplates = categoryDefinitions.flatMap((category) =>
 export type ResumeTemplate = typeof resumeTemplates[number];
 export type ResumeTemplateId = ResumeTemplate["id"];
 
+export function normalizeSectionOrder(template: ResumeTemplate, customOrder: string[] = []) {
+  const knownSections = new Set<ResumeSectionId>(template.sectionOrder);
+  const ordered = customOrder.filter((section): section is ResumeSectionId =>
+    knownSections.has(section as ResumeSectionId)
+  );
+  return [...new Set([...ordered, ...template.sectionOrder])];
+}
+
 const legacyNames: Record<string, string> = {
   classic: "Student Classic",
   modern: "Fresher Modern",

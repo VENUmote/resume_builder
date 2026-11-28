@@ -1,7 +1,7 @@
 import { AlignmentType, Document, HeadingLevel, Packer, Paragraph, TextRun } from "docx";
 import { NextResponse } from "next/server";
 import { ResumeSchema } from "@/lib/resume";
-import { getResumeTemplate, type ResumeSectionId } from "@/lib/resume-templates";
+import { getResumeTemplate, normalizeSectionOrder, type ResumeSectionId } from "@/lib/resume-templates";
 
 function section(title: string, lines: Paragraph[], accent: string) {
   if (!lines.length) return [];
@@ -29,6 +29,7 @@ export async function POST(request: Request) {
   if (!parsed.success) return NextResponse.json({ error: "Resume data is invalid." }, { status: 400 });
   const resume = parsed.data;
   const template = getResumeTemplate(typeof body?.template === "string" ? body.template : undefined);
+  const sectionOrder = normalizeSectionOrder(template, resume.sectionOrder);
   const accent = template.accent.slice(1);
   const alignment = template.layout === "centered" ? AlignmentType.CENTER : AlignmentType.LEFT;
   const sections: Record<ResumeSectionId, Paragraph[]> = {
@@ -76,7 +77,7 @@ export async function POST(request: Request) {
       resume.personal.email, resume.personal.phone, resume.personal.location,
       resume.personal.linkedin, resume.personal.github, resume.personal.portfolio, resume.personal.website
     ].filter(Boolean).join(" | "))] }),
-    ...template.sectionOrder.flatMap((id) => sections[id])
+    ...sectionOrder.flatMap((id) => sections[id])
   ];
   const document = new Document({
     styles: { default: { document: { run: { font: template.fontFamily, size: 22 } } } },

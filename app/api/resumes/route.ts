@@ -87,7 +87,16 @@ export async function PUT(request: Request) {
   if (jobDescription.length > 100_000) {
     return NextResponse.json({ error: "Job descriptions are limited to 100,000 characters." }, { status: 413 });
   }
-  const templateIds: unknown[] = variants.map((variant: { templateId?: unknown }) => variant?.templateId);
+  const variantEntries: { templateId: unknown; resume: ReturnType<typeof ResumeSchema.safeParse> }[] = variants.map(
+    (variant: { templateId?: unknown; resume?: unknown }) => ({
+      templateId: variant?.templateId,
+      resume: ResumeSchema.safeParse(variant?.resume ?? parsedResume.data)
+    })
+  );
+  if (variantEntries.some((variant) => !variant.resume.success)) {
+    return NextResponse.json({ error: "Each version must contain valid resume content." }, { status: 400 });
+  }
+  const templateIds: unknown[] = variantEntries.map((variant) => variant.templateId);
   const validTemplateIds = templateIds.filter(isResumeTemplateId);
   if (validTemplateIds.length !== templateIds.length || new Set(validTemplateIds).size !== validTemplateIds.length) {
     return NextResponse.json({ error: "Each version must use a distinct supported template." }, { status: 400 });
@@ -117,7 +126,10 @@ export async function PUT(request: Request) {
         });
       const saved = [];
       for (const [index, templateId] of validTemplateIds.entries()) {
-        const analysis = analyzeATS(parsedResume.data, jobDescription);
+        const variantResumeResult = variantEntries[index].resume;
+        if (!variantResumeResult.success) throw new Error("Resume version validation changed unexpectedly.");
+        const variantResume = variantResumeResult.data;
+        const analysis = analyzeATS(variantResume, jobDescription);
         const template = getResumeTemplate(templateId);
         const title = `${jobTitle && jobTitle.toLowerCase() !== template.name.toLowerCase() ? `${jobTitle} — ` : ""}${template.name}`.slice(0, 160);
         const resume = await transaction.resume.create({
@@ -127,7 +139,7 @@ export async function PUT(request: Request) {
             jobDescription,
             jobDescriptionRecordId: jobDescriptionRecord.id,
             data: {
-              ...parsedResume.data,
+              ...variantResume,
               atsScore: analysis.score,
               matchedKeywords: analysis.matchedKeywords,
               missingKeywords: analysis.missingKeywords

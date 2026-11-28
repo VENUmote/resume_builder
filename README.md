@@ -64,6 +64,8 @@ npm run build
 - Save generated versions together as an account-owned version group, linked to the saved job description. Open any saved version from the dashboard to restore its content and compare its group.
 - Google OAuth and email magic-link authentication (email delivery through Resend).
 - Download an editable `.docx`; create a text-selectable PDF using the browser's **Print → Save as PDF** dialog.
+- Reorder resume sections with drag-and-drop or accessible move controls; undo/redo edits and keep the order in saved resume data and exports.
+- Download escaped, editable LaTeX source (`.tex`). The app does not compile user-provided LaTeX on its server.
 
 ## Deployment
 

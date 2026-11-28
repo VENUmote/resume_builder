@@ -3,6 +3,7 @@ import {
   getTemplateRecommendationScore,
   isResumeTemplateId,
   matchesTemplateFilter,
+  normalizeSectionOrder,
   resumeTemplates
 } from "@/lib/resume-templates";
 
@@ -46,5 +47,13 @@ describe("resume template catalog", () => {
   it("ranks templates against target-role language", () => {
     expect(getTemplateRecommendationScore(getResumeTemplate("java-developer"), "Java Developer Spring Boot"))
       .toBeGreaterThan(getTemplateRecommendationScore(getResumeTemplate("finance-professional"), "Java Developer Spring Boot"));
+  });
+
+  it("normalizes custom section order and ignores duplicate or unsupported entries", () => {
+    const template = getResumeTemplate("software-engineer");
+    const order = normalizeSectionOrder(template, ["education", "skills", "education", "unknown"]);
+
+    expect(order.slice(0, 3)).toEqual(["education", "skills", "summary"]);
+    expect(new Set(order).size).toBe(template.sectionOrder.length);
   });
 });
