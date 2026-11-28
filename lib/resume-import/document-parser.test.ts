@@ -1,4 +1,7 @@
 import { createCanvas } from "@napi-rs/canvas";
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { Document, Packer, Paragraph } from "docx";
 import { PDFDocument, StandardFonts } from "pdf-lib";
 import { extractDocumentText } from "@/lib/resume-import/document-parser";
@@ -68,6 +71,24 @@ describe("resume document extraction", () => {
     expect(extracted.summary).toContain("Frontend developer");
     expect(extracted.experience[0].bullets).toContain("Built accessible React interfaces for customer products.");
     expect(extracted.skills.programmingLanguages).toContain("TypeScript");
+  }, 60_000);
+
+  it("resolves the PDF worker independently of the app working directory", async () => {
+    const pdf = await PDFDocument.create();
+    const page = pdf.addPage([300, 120]);
+    const font = await pdf.embedFont(StandardFonts.Helvetica);
+    page.drawText("Jordan Lee jordan@example.com | Senior software engineer", { x: 20, y: 70, size: 12, font });
+    const previousDirectory = process.cwd();
+    const unrelatedDirectory = mkdtempSync(join(tmpdir(), "resume-parser-"));
+    try {
+      process.chdir(unrelatedDirectory);
+      const result = await extractDocumentText("resume.pdf", "application/pdf", Buffer.from(await pdf.save()));
+      expect(result.text).toContain("Jordan Lee");
+      expect(result.usedOCR).toBe(false);
+    } finally {
+      process.chdir(previousDirectory);
+      rmSync(unrelatedDirectory, { recursive: true, force: true });
+    }
   }, 60_000);
 
   it("runs local OCR for image-based resume files", async () => {

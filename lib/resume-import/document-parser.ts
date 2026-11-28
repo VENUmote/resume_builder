@@ -1,7 +1,7 @@
 import { createCanvas } from "@napi-rs/canvas";
 import { createRequire } from "node:module";
 import { existsSync } from "node:fs";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { pathToFileURL } from "node:url";
 import { createWorker } from "tesseract.js";
 
@@ -10,11 +10,18 @@ const MAX_PDF_PAGES_FOR_OCR = 12;
 const MAX_PDF_PAGES = 100;
 
 function runtimePackageFile(...segments: string[]) {
-  const filePath = join(process.cwd(), "node_modules", ...segments);
-  if (!existsSync(filePath)) {
-    throw new Error(`Required runtime file is missing: ${filePath}`);
+  const searchRoots = [process.cwd(), process.argv[1] ? dirname(process.argv[1]) : ""].filter(Boolean);
+  for (const root of searchRoots) {
+    let directory = root;
+    while (true) {
+      const filePath = join(directory, "node_modules", ...segments);
+      if (existsSync(filePath)) return filePath;
+      const parent = dirname(directory);
+      if (parent === directory) break;
+      directory = parent;
+    }
   }
-  return filePath;
+  throw new Error(`Required runtime file is missing: ${segments.join("/")}`);
 }
 
 function extractPDFPageText(items: readonly unknown[]) {
@@ -85,9 +92,8 @@ async function extractPDF(buffer: Buffer): Promise<{ text: string; usedOCR: bool
     throw new DocumentExtractionError("The PDF reader could not be loaded.", "INVALID_DOCUMENT");
   }
   try {
-    pdfjs.GlobalWorkerOptions.workerSrc = pathToFileURL(
-      runtimePackageFile("pdfjs-dist", "legacy", "build", "pdf.worker.mjs")
-    ).href;
+    const workerPath = runtimePackageFile("pdfjs-dist", "legacy", "build", "pdf.worker.mjs");
+    pdfjs.GlobalWorkerOptions.workerSrc = pathToFileURL(workerPath).href;
   } catch (error) {
     console.error("Could not locate the PDF.js worker", error);
     throw new DocumentExtractionError("The PDF reader could not initialize. Restart the app after installing its dependencies.", "INVALID_DOCUMENT");
